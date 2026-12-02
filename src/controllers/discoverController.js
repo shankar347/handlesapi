@@ -1,6 +1,7 @@
 const Profile = require('../models/Profile');
 const User = require('../models/User');
 const Like = require('../models/Like');
+const Subscription = require('../models/Subscription');
 const { success, failure } = require('../utils/apiResponse');
 const {
   mutualPreference,
@@ -8,7 +9,34 @@ const {
   locationScore,
   ageFrom,
   toDiscoverCard,
+  isPaidPlan,
 } = require('../services/matchPreferences');
+const { currentSubscription, isEligible } = require('../services/platformService');
+
+const badgeExtrasForUsers = async (userIds) => {
+  const ids = (userIds || []).filter(Boolean);
+  if (!ids.length) return { premium: new Set(), likes: new Map() };
+
+  const now = new Date();
+  const [subs, likeCounts] = await Promise.all([
+    Subscription.find({
+      userId: { $in: ids },
+      status: { $in: ['trial', 'active', 'cancelled'] },
+      expiresAt: { $gt: now },
+      planId: { $in: ['pro', 'premium', 'platinum'] },
+    })
+      .select('userId planId')
+      .lean(),
+    Like.aggregate([
+      { $match: { toUser: { $in: ids } } },
+      { $group: { _id: '$toUser', count: { $sum: 1 } } },
+    ]),
+  ]);
+
+  const premium = new Set(subs.filter((s) => isPaidPlan(s.planId)).map((s) => String(s.userId)));
+  const likes = new Map(likeCounts.map((row) => [String(row._id), row.count]));
+  return { premium, likes };
+};
 
 const parseAgeRange = (value) => {
   if (!value) return null;
@@ -82,18 +110,6 @@ const listDiscover = async (req, res, next) => {
       return true;
     };
 
-    const scoreCard = (profile) => {
-      let score = locationScore(me, profile);
-      const age = ageFrom(profile.birthday);
-      if (age != null && age >= ageMin && age <= ageMax) score += 15;
-      if (profile.photos?.length) score += 10;
-      if (profile.faceVerified) score += 5;
-      return {
-        score,
-        card: toDiscoverCard(profile.userId, profile, score),
-      };
-    };
-
     let matched = profiles.filter((profile) => matchesFilters(profile, { requireMutual: true }));
     // Prefer a fuller deck: fall back to one-way prefs, then open pool with names.
     if (matched.length < 12) {
@@ -103,6 +119,29 @@ const listDiscover = async (req, res, next) => {
     if (matched.length < 8) {
       matched = profiles;
     }
+
+    const badgeMeta = await badgeExtrasForUsers(matched.map((p) => p.userId));
+
+    const scoreCard = (profile) => {
+      let score = locationScore(me, profile);
+      const age = ageFrom(profile.birthday);
+      if (age != null && age >= ageMin && age <= ageMax) score += 15;
+      if (profile.photos?.length) score += 10;
+      if (profile.faceVerified) score += 5;
+      const uid = String(profile.userId);
+      const likesReceived = badgeMeta.likes.get(uid) || 0;
+      const isPremium = badgeMeta.premium.has(uid);
+      if (isPremium) score += 8;
+      if (likesReceived >= 8) score += 6;
+      return {
+        score,
+        card: toDiscoverCard(profile.userId, profile, score, {
+          isPremium,
+          likesReceived,
+          isPopular: likesReceived >= 8,
+        }),
+      };
+    };
 
     const cards = matched
       .map(scoreCard)
@@ -160,19 +199,29 @@ const getDiscoverProfile = async (req, res, next) => {
     }
 
     const me = await Profile.findOne({ userId: req.user._id }).lean();
-    const liked = await Like.exists({ fromUser: req.user._id, toUser: userId });
-    const likedYou = await Like.exists({ fromUser: userId, toUser: req.user._id });
+    const [liked, likedYou, likesReceived, sub] = await Promise.all([
+      Like.exists({ fromUser: req.user._id, toUser: userId }),
+      Like.exists({ fromUser: userId, toUser: req.user._id }),
+      Like.countDocuments({ toUser: userId }),
+      currentSubscription(userId),
+    ]);
     const Match = require('../models/Match');
     const { pairKeyFor } = require('../services/likeService');
     const match = await Match.findOne({ pairKey: pairKeyFor(req.user._id, userId) })
       .select('conversationId')
       .lean();
 
+    const isPremium = Boolean(sub && isEligible(sub) && isPaidPlan(sub.planId));
+
     return success(res, {
       message: 'Profile loaded',
       data: {
         profile: {
-          ...toDiscoverCard(userId, profile, me ? locationScore(me, profile) : 0),
+          ...toDiscoverCard(userId, profile, me ? locationScore(me, profile) : 0, {
+            isPremium,
+            likesReceived,
+            isPopular: likesReceived >= 8,
+          }),
           bio: profile.bio || '',
           prompt: profile.prompt || '',
           height: profile.height || '',

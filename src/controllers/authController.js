@@ -10,9 +10,39 @@ const { ensurePlatform } = require('../services/platformService');
 const { grantTrial } = require('../services/subscriptionService');
 const { entitlementFor } = require('../services/likeService');
 
+const normalizePhone = (raw, dialCode = '+91') => {
+  const trimmed = String(raw || '').trim();
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return null;
+
+  const dialDigits = String(dialCode || '+91').replace(/\D/g, '') || '91';
+
+  // Already E.164 / starts with +
+  if (trimmed.startsWith('+') && digits.length >= 8) {
+    return `+${digits}`;
+  }
+
+  // Full number including country digits (e.g. 9198…)
+  if (digits.startsWith(dialDigits) && digits.length - dialDigits.length >= 6) {
+    return `+${digits}`;
+  }
+
+  // Local national number + dial code
+  if (digits.length >= 6 && digits.length <= 15) {
+    return `+${dialDigits}${digits}`;
+  }
+
+  return null;
+};
+
 const signToken = (user) =>
   jwt.sign(
-    { sub: user._id.toString(), email: user.email, role: user.role },
+    {
+      sub: user._id.toString(),
+      email: user.email || undefined,
+      phone: user.phone || undefined,
+      role: user.role,
+    },
     JWT_SECRET,
     { expiresIn: process.env.JWT_ACCESS_EXPIRES || '7d' },
   );
@@ -21,6 +51,7 @@ const publicUser = (user, profile, entitlement = null) => ({
   id: user._id,
   email: user.email,
   phone: user.phone,
+  phoneVerified: Boolean(user.phoneVerified),
   role: user.role,
   emailVerified: Boolean(user.emailVerified),
   onboardingComplete: user.onboardingComplete,
@@ -54,26 +85,62 @@ const publicUser = (user, profile, entitlement = null) => ({
 
 const register = async (req, res, next) => {
   try {
-    const { email, password, phone } = req.body || {};
-    if (!email || !password || String(password).length < 6) {
+    const { email, password, phone, dialCode } = req.body || {};
+    const normalizedPhone = normalizePhone(phone, dialCode);
+    if (!normalizedPhone) {
       return failure(res, {
-        message: 'Email and password (min 6 chars) are required',
+        message: 'A valid phone number is required',
         statusCode: 400,
       });
     }
-    const existing = await User.findOne({ email: String(email).toLowerCase() });
-    if (existing) {
-      return failure(res, { message: 'Email already registered', statusCode: 409 });
+    if (!password || String(password).length < 6) {
+      return failure(res, {
+        message: 'Password (min 6 chars) is required',
+        statusCode: 400,
+      });
     }
+    const phoneTaken = await User.findOne({ phone: normalizedPhone });
+    if (phoneTaken) {
+      return failure(res, { message: 'Phone number already registered', statusCode: 409 });
+    }
+
+    let emailNorm = null;
+    if (email != null && String(email).trim() !== '') {
+      emailNorm = String(email).toLowerCase().trim();
+      if (!emailNorm.includes('@')) {
+        return failure(res, { message: 'Valid email is required when provided', statusCode: 400 });
+      }
+      const existingEmail = await User.findOne({ email: emailNorm });
+      if (existingEmail) {
+        return failure(res, { message: 'Email already registered', statusCode: 409 });
+      }
+    }
+
     const passwordHash = await bcrypt.hash(String(password), 10);
     await ensurePlatform();
-    const user = await User.create({
-      email: String(email).toLowerCase().trim(),
+    // Omit email when unset — never store null (breaks unique email index).
+    const createPayload = {
       passwordHash,
-      phone: phone || null,
-    });
+      phone: normalizedPhone,
+      emailVerified: false,
+    };
+    if (emailNorm) createPayload.email = emailNorm;
+
+    const user = await User.create(createPayload);
     await Profile.create({ userId: user._id });
-    const verification = await issueEmailCode(user);
+
+    let verification = null;
+    if (emailNorm) {
+      verification = await issueEmailCode(user);
+      await notifyOnce(user._id, {
+        dedupeKey: `verify-email:${user._id}`,
+        type: 'verify_email',
+        title: 'Verify your email',
+        body: 'Confirm your email so you can unlock likes and chat.',
+        data: { route: 'EmailVerify' },
+      });
+    }
+
     await grantTrial(user._id);
     await notifyOnce(user._id, {
       dedupeKey: `welcome:${user._id}`,
@@ -82,17 +149,9 @@ const register = async (req, res, next) => {
       body: 'Glad you’re here. Finish your profile and we’ll help you meet people nearby.',
       data: { route: 'Discover' },
     });
-    await notifyOnce(user._id, {
-      dedupeKey: `verify-email:${user._id}`,
-      type: 'verify_email',
-      title: 'Verify your email',
-      body: 'Confirm your email so you can unlock Home and start matching.',
-      data: { route: 'EmailVerify' },
-    });
     const token = signToken(user);
     const profile = await Profile.findOne({ userId: user._id });
 
-    // Welcome bot + push (non-blocking)
     setImmediate(() => {
       try {
         // eslint-disable-next-line global-require
@@ -105,39 +164,69 @@ const register = async (req, res, next) => {
       }
     });
 
-    return success(res, {
-      message: verification.emailDelivered
+    const message = emailNorm
+      ? verification?.emailDelivered
         ? 'Account created — check your email for the code'
-        : 'Account created — use the verification code shown in the app',
+        : 'Account created — use the verification code shown in the app'
+      : 'Account created';
+
+    return success(res, {
+      message,
       statusCode: 201,
       data: {
         token,
         user: publicUser(user, profile),
-        devCode: verification.devCode,
-        emailDelivered: Boolean(verification.emailDelivered),
-        emailProvider: verification.provider,
-        emailPreviewUrl: verification.previewUrl,
-        emailError: verification.error,
+        devCode: verification?.devCode,
+        emailDelivered: Boolean(verification?.emailDelivered),
+        emailProvider: verification?.provider,
+        emailPreviewUrl: verification?.previewUrl,
+        emailError: verification?.error,
       },
     });
   } catch (error) {
+    if (error?.code === 11000) {
+      const key = Object.keys(error.keyPattern || error.keyValue || {})[0] || '';
+      if (key === 'phone') {
+        return failure(res, { message: 'Phone number already registered', statusCode: 409 });
+      }
+      if (key === 'email') {
+        return failure(res, { message: 'Email already registered', statusCode: 409 });
+      }
+      return failure(res, {
+        message: 'This account already exists. Try signing in.',
+        statusCode: 409,
+      });
+    }
     return next(error);
   }
 };
 
 const login = async (req, res, next) => {
   try {
-    const { email, password } = req.body || {};
-    if (!email || !password) {
-      return failure(res, { message: 'Email and password are required', statusCode: 400 });
+    const { email, phone, password } = req.body || {};
+    if (!password) {
+      return failure(res, { message: 'Password is required', statusCode: 400 });
     }
-    const user = await User.findOne({ email: String(email).toLowerCase().trim() });
+    if (!email && !phone) {
+      return failure(res, { message: 'Email or phone is required', statusCode: 400 });
+    }
+
+    let user;
+    if (email) {
+      user = await User.findOne({ email: String(email).toLowerCase().trim() });
+    } else {
+      const normalizedPhone = normalizePhone(phone);
+      if (!normalizedPhone) {
+        return failure(res, { message: 'Valid phone number is required', statusCode: 400 });
+      }
+      user = await User.findOne({ phone: normalizedPhone });
+    }
     if (!user) {
-      return failure(res, { message: 'Invalid email or password', statusCode: 401 });
+      return failure(res, { message: 'Invalid credentials', statusCode: 401 });
     }
     const ok = await bcrypt.compare(String(password), user.passwordHash);
     if (!ok) {
-      return failure(res, { message: 'Invalid email or password', statusCode: 401 });
+      return failure(res, { message: 'Invalid credentials', statusCode: 401 });
     }
     await ensurePlatform();
     const profile = await Profile.findOne({ userId: user._id });
@@ -168,6 +257,9 @@ const me = async (req, res, next) => {
 const verifyEmail = async (req, res, next) => {
   try {
     const user = await User.findById(req.user._id);
+    if (!user.email) {
+      return failure(res, { message: 'No email on this account', statusCode: 400 });
+    }
     if (user.emailVerified) {
       return success(res, { message: 'Email already verified', data: { emailVerified: true } });
     }
@@ -187,6 +279,9 @@ const verifyEmail = async (req, res, next) => {
 const resendVerification = async (req, res, next) => {
   try {
     const user = await User.findById(req.user._id);
+    if (!user.email) {
+      return failure(res, { message: 'Add an email address first', statusCode: 400 });
+    }
     if (user.emailVerified) {
       return success(res, { message: 'Email already verified', data: { emailVerified: true } });
     }
@@ -219,15 +314,82 @@ const resendVerification = async (req, res, next) => {
   }
 };
 
+const updateEmail = async (req, res, next) => {
+  try {
+    const email = String(req.body?.email || '')
+      .toLowerCase()
+      .trim();
+    if (!email || !email.includes('@')) {
+      return failure(res, { message: 'Valid email is required', statusCode: 400 });
+    }
+    const existing = await User.findOne({ email, _id: { $ne: req.user._id } });
+    if (existing) {
+      return failure(res, { message: 'Email already registered', statusCode: 409 });
+    }
+    const user = await User.findById(req.user._id);
+    if (user.emailVerifySentAt && Date.now() - user.emailVerifySentAt.getTime() < 30000) {
+      return failure(res, { message: 'Wait a few seconds before requesting another code', statusCode: 429 });
+    }
+    user.email = email;
+    user.emailVerified = false;
+    user.emailVerifyHash = null;
+    user.emailVerifyExpires = null;
+    await user.save();
+
+    const verification = await issueEmailCode(user);
+    await notifyOnce(user._id, {
+      dedupeKey: `verify-email:${user._id}`,
+      type: 'verify_email',
+      title: 'Please verify your email',
+      body: 'Please verify your email.',
+      data: { route: 'EmailVerify' },
+    });
+    const profile = await Profile.findOne({ userId: user._id });
+    return success(res, {
+      message: verification.emailDelivered
+        ? 'Verification email sent'
+        : 'Code ready — check the app if email is not configured yet',
+      data: {
+        sent: true,
+        email: user.email,
+        emailVerified: false,
+        emailDelivered: Boolean(verification.emailDelivered),
+        emailProvider: verification.provider,
+        emailPreviewUrl: verification.previewUrl,
+        emailError: verification.error,
+        devCode: verification.devCode,
+        user: publicUser(user, profile),
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 const markHomeReached = async (req, res, next) => {
   try {
-    if (!req.user.emailVerified) {
+    const profile = await Profile.findOne({ userId: req.user._id }).select('faceVerified').lean();
+    const faceVerified = Boolean(profile?.faceVerified);
+    const hasEmail = Boolean(req.user.email);
+
+    if (faceVerified) {
+      // Phone-first: face verified is enough for Home
+    } else if (hasEmail) {
+      if (!req.user.emailVerified) {
+        return failure(res, {
+          message: 'Verify your email before opening Home',
+          statusCode: 403,
+          data: { code: 'EMAIL_UNVERIFIED' },
+        });
+      }
+    } else {
       return failure(res, {
-        message: 'Verify your email before opening Home',
+        message: 'Verify your face before opening Home',
         statusCode: 403,
-        data: { code: 'EMAIL_UNVERIFIED' },
+        data: { code: 'FACE_REQUIRED' },
       });
     }
+
     if (!req.user.homeReachedAt) {
       req.user.homeReachedAt = new Date();
       await req.user.save();
@@ -262,12 +424,34 @@ const checkEmail = async (req, res, next) => {
   }
 };
 
+const checkPhone = async (req, res, next) => {
+  try {
+    const normalized = normalizePhone(req.body?.phone, req.body?.dialCode);
+    if (!normalized) {
+      return failure(res, { message: 'Valid phone number is required', statusCode: 400 });
+    }
+    const existing = await User.findOne({ phone: normalized }).select('_id').lean();
+    if (existing) {
+      return failure(res, { message: 'Phone number already registered', statusCode: 409 });
+    }
+    return success(res, {
+      message: 'Phone available',
+      data: { available: true, phone: normalized },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   register,
   login,
   me,
   verifyEmail,
   resendVerification,
+  updateEmail,
   markHomeReached,
   checkEmail,
+  checkPhone,
+  normalizePhone,
 };

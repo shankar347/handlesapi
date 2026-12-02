@@ -15,23 +15,26 @@ const pairKeyFor = (a, b) => [String(a), String(b)].sort().join(':');
 const likesUsed = (userId) => Like.countDocuments({ fromUser: userId, consumedFree: true });
 
 const entitlementFor = async (userId) => {
-  const [quota, used, profile, subscription] = await Promise.all([
+  const [quota, used, profile, subscription, account] = await Promise.all([
     freeLikeLimitForUser(userId),
     likesUsed(userId),
     Profile.findOne({ userId }).select('faceVerified faceSkipped gender').lean(),
     currentSubscription(userId),
+    User.findById(userId).select('emailVerified').lean(),
   ]);
   const eligible = isEligible(subscription);
   const limit = quota.limit;
   const remaining = Math.max(0, limit - used);
+  const fullyVerified = Boolean(profile?.faceVerified) && Boolean(account?.emailVerified);
   return {
     faceVerified: Boolean(profile?.faceVerified),
     faceSkipped: Boolean(profile?.faceSkipped),
+    emailVerified: Boolean(account?.emailVerified),
     gender: profile?.gender || '',
     limit,
     used,
     remaining,
-    canLike: Boolean(profile?.faceVerified) && (used < limit || eligible),
+    canLike: fullyVerified && (used < limit || eligible),
     subscription: subscription
       ? {
           planId: subscription.planId,
@@ -80,7 +83,16 @@ const createLike = async (fromUserId, toUserId) => {
     return { like: existing, created: false, matched: Boolean(matched), entitlement: await entitlementFor(fromUserId) };
   }
 
-  const profile = await Profile.findOne({ userId: fromUserId });
+  const [profile, sender] = await Promise.all([
+    Profile.findOne({ userId: fromUserId }),
+    User.findById(fromUserId).select('emailVerified').lean(),
+  ]);
+  if (!sender?.emailVerified) {
+    const error = new Error('Verify your email before liking profiles');
+    error.statusCode = 403;
+    error.code = 'EMAIL_UNVERIFIED';
+    throw error;
+  }
   if (!profile?.faceVerified) {
     const error = new Error('Verify your face before liking profiles');
     error.statusCode = 403;
@@ -168,12 +180,14 @@ const createLike = async (fromUserId, toUserId) => {
   });
 
   let matched = false;
+  let conversationId = null;
   const reciprocal = await Like.findOne({ fromUser: toUserId, toUser: fromUserId });
   if (reciprocal) {
     const key = pairKeyFor(fromUserId, toUserId);
     let match = await Match.findOne({ pairKey: key });
     if (!match) {
       const conversation = await openMatchConversation(fromUserId, toUserId);
+      conversationId = conversation?._id ? String(conversation._id) : null;
       try {
         match = await Match.create({
           users: [fromUserId, toUserId],
@@ -188,6 +202,9 @@ const createLike = async (fromUserId, toUserId) => {
         }
       }
       if (match) {
+        conversationId = match.conversationId
+          ? String(match.conversationId)
+          : conversationId;
         const otherProfiles = await Profile.find({
           userId: { $in: [fromUserId, toUserId] },
         })
@@ -203,7 +220,7 @@ const createLike = async (fromUserId, toUserId) => {
           body: `You and ${nameOf(toUserId)} liked each other. Say hello.`,
           data: {
             route: 'Matches',
-            conversationId: String(conversation._id),
+            conversationId: conversationId || String(conversation._id),
             matchUserId: String(toUserId),
           },
         });
@@ -214,11 +231,13 @@ const createLike = async (fromUserId, toUserId) => {
           body: `You and ${nameOf(fromUserId)} liked each other. Say hello.`,
           data: {
             route: 'Matches',
-            conversationId: String(conversation._id),
+            conversationId: conversationId || String(conversation._id),
             matchUserId: String(fromUserId),
           },
         });
       }
+    } else {
+      conversationId = match.conversationId ? String(match.conversationId) : null;
     }
     matched = Boolean(match);
   }
@@ -227,12 +246,82 @@ const createLike = async (fromUserId, toUserId) => {
     like,
     created: true,
     matched,
+    conversationId,
     entitlement: await entitlementFor(fromUserId),
   };
 };
 
+/** People who liked the current user (not yet matched / still visible). */
+const listReceivedLikes = async (userId) => {
+  const inbound = await Like.find({ toUser: userId })
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .lean();
+  if (!inbound.length) return [];
+
+  const fromIds = inbound.map((row) => row.fromUser);
+  const [profiles, myOutbound, matches] = await Promise.all([
+    Profile.find({ userId: { $in: fromIds } })
+      .select('userId name photos city prompt bio faceVerified birthday')
+      .lean(),
+    Like.find({ fromUser: userId, toUser: { $in: fromIds } }).select('toUser').lean(),
+    Match.find({ users: userId }).select('users pairKey conversationId').lean(),
+  ]);
+
+  const profileByUser = new Map(profiles.map((p) => [String(p.userId), p]));
+  const likedBack = new Set(myOutbound.map((row) => String(row.toUser)));
+  const matchedIds = new Set();
+  matches.forEach((m) => {
+    (m.users || []).forEach((id) => {
+      if (String(id) !== String(userId)) matchedIds.add(String(id));
+    });
+  });
+
+  return inbound
+    .map((row) => {
+      const fromId = String(row.fromUser);
+      const profile = profileByUser.get(fromId);
+      if (!profile?.name) return null;
+      // Hide already-matched likes from the inbox.
+      if (matchedIds.has(fromId)) return null;
+      return {
+        id: String(row._id),
+        userId: fromId,
+        name: profile.name,
+        photo: profile.photos?.[0] || null,
+        city: profile.city || '',
+        faceVerified: Boolean(profile.faceVerified),
+        comment: profile.prompt || profile.bio || 'Liked your profile',
+        likedPrompt: profile.prompt || '',
+        likedBack: likedBack.has(fromId),
+        createdAt: row.createdAt,
+      };
+    })
+    .filter(Boolean);
+};
+
 const assertChatAllowed = async (senderId, conversation) => {
   if (conversation.isBot) return { ok: true };
+  const [sender, senderProfile] = await Promise.all([
+    User.findById(senderId).select('emailVerified').lean(),
+    Profile.findOne({ userId: senderId }).select('faceVerified').lean(),
+  ]);
+  if (!sender?.emailVerified) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'EMAIL_UNVERIFIED',
+      message: 'Verify your email before sending messages.',
+    };
+  }
+  if (!senderProfile?.faceVerified) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FACE_REQUIRED',
+      message: 'Verify your face before sending messages.',
+    };
+  }
   const others = conversation.participants.filter((id) => String(id) !== String(senderId));
   const otherId = others[0];
   if (!otherId) return { ok: false, status: 403, code: 'MATCH_REQUIRED', message: 'Chat opens after you both like each other.' };
@@ -245,7 +334,6 @@ const assertChatAllowed = async (senderId, conversation) => {
       message: 'Chat opens after you both like each other.',
     };
   }
-  // Mutual like is enough for text chat (no images/docs on client).
   return { ok: true };
 };
 
@@ -254,4 +342,5 @@ module.exports = {
   entitlementFor,
   assertChatAllowed,
   pairKeyFor,
+  listReceivedLikes,
 };

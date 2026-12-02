@@ -4,14 +4,15 @@ const userSchema = new mongoose.Schema(
   {
     email: {
       type: String,
-      required: true,
-      unique: true,
       lowercase: true,
       trim: true,
-      index: true,
+      // Unique only when a real string is set — see partial indexes below.
     },
     passwordHash: { type: String, required: true },
-    phone: { type: String, default: null },
+    phone: {
+      type: String,
+      trim: true,
+    },
     phoneVerified: { type: Boolean, default: false },
     emailVerified: { type: Boolean, default: false },
     emailVerifyHash: { type: String, default: null },
@@ -33,4 +34,50 @@ const userSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
-module.exports = mongoose.model('User', userSchema);
+userSchema.index(
+  { email: 1 },
+  {
+    unique: true,
+    name: 'email_unique_partial',
+    partialFilterExpression: { email: { $type: 'string' } },
+  },
+);
+
+userSchema.index(
+  { phone: 1 },
+  {
+    unique: true,
+    name: 'phone_unique_partial',
+    partialFilterExpression: { phone: { $type: 'string' } },
+  },
+);
+
+/**
+ * Drop legacy unique indexes that indexed `null`, unset null contact fields,
+ * and sync partial unique indexes so phone-first signups work.
+ */
+const ensureUserEmailIndex = async () => {
+  try {
+    const collection = mongoose.connection.collection('users');
+    await collection.updateMany({ email: null }, { $unset: { email: '' } });
+    await collection.updateMany({ phone: null }, { $unset: { phone: '' } });
+
+    const indexes = await collection.indexes();
+    for (const name of ['email_1', 'phone_1']) {
+      if (indexes.some((idx) => idx.name === name)) {
+        await collection.dropIndex(name);
+      }
+    }
+
+    await mongoose.model('User').syncIndexes();
+    // eslint-disable-next-line no-console
+    console.log('User email/phone unique indexes ready (partial)');
+  } catch (error) {
+    // eslint-disable-next-line no-console
+    console.warn('ensureUserEmailIndex:', error.message);
+  }
+};
+
+const User = mongoose.model('User', userSchema);
+User.ensureUserEmailIndex = ensureUserEmailIndex;
+module.exports = User;

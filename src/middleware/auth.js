@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const { failure } = require('../utils/apiResponse');
 const User = require('../models/User');
+const Profile = require('../models/Profile');
 const env = require('../config/env');
 
 const JWT_SECRET =
@@ -36,6 +37,31 @@ const requireEmailVerified = (req, res, next) => {
   return next();
 };
 
+const requireFullyVerified = async (req, res, next) => {
+  try {
+    if (!req.user?.emailVerified) {
+      return failure(res, {
+        message: 'Verify your email before using likes and chat',
+        statusCode: 403,
+        data: { code: 'EMAIL_UNVERIFIED' },
+      });
+    }
+    const profile = await Profile.findOne({ userId: req.user._id })
+      .select('faceVerified')
+      .lean();
+    if (!profile?.faceVerified) {
+      return failure(res, {
+        message: 'Verify your face before using likes and chat',
+        statusCode: 403,
+        data: { code: 'FACE_REQUIRED' },
+      });
+    }
+    return next();
+  } catch (error) {
+    return next(error);
+  }
+};
+
 const requireAdmin = (req, res, next) => {
   if (req.user?.role !== 'admin' || req.user.email === 'handles.bot@handles.app') {
     return failure(res, { message: 'Admin access required', statusCode: 403 });
@@ -46,6 +72,7 @@ const requireAdmin = (req, res, next) => {
 module.exports = {
   requireAuth,
   requireEmailVerified,
+  requireFullyVerified,
   requireAdmin,
   JWT_SECRET,
 };

@@ -13,6 +13,11 @@ const start = async () => {
     await connectDatabase();
     // eslint-disable-next-line no-console
     console.log('MongoDB connected');
+    // eslint-disable-next-line global-require
+    const User = require('./src/models/User');
+    if (typeof User.ensureUserEmailIndex === 'function') {
+      await User.ensureUserEmailIndex();
+    }
     await ensureBotUser();
     // eslint-disable-next-line no-console
     console.log('Handles bot ready');

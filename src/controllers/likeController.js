@@ -1,10 +1,19 @@
 const { success, failure } = require('../utils/apiResponse');
-const { createLike, entitlementFor } = require('../services/likeService');
+const { createLike, entitlementFor, listReceivedLikes } = require('../services/likeService');
 
 const status = async (req, res, next) => {
   try {
     const entitlement = await entitlementFor(req.user._id);
     return success(res, { message: 'Like status', data: entitlement });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const received = async (req, res, next) => {
+  try {
+    const likes = await listReceivedLikes(req.user._id);
+    return success(res, { message: 'Likes you', data: { likes } });
   } catch (error) {
     return next(error);
   }
@@ -19,6 +28,7 @@ const likeProfile = async (req, res, next) => {
       data: {
         created: result.created,
         matched: result.matched,
+        conversationId: result.conversationId || null,
         entitlement: result.entitlement,
       },
     });
@@ -34,4 +44,4 @@ const likeProfile = async (req, res, next) => {
   }
 };
 
-module.exports = { status, likeProfile };
+module.exports = { status, received, likeProfile };

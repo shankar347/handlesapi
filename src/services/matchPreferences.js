@@ -65,8 +65,23 @@ const ageFrom = (birthday) => {
   return Math.max(18, Math.floor(ms / (365.25 * 24 * 60 * 60 * 1000)));
 };
 
-const toDiscoverCard = (userId, profile, score = 0) => {
+/** Map preference location score → approximate km for Discover UI (never miles). */
+const distanceKmFromScore = (score) => {
+  if (score >= 100) return 2;
+  if (score >= 60) return 28;
+  if (score >= 20) return 120;
+  return 240;
+};
+
+const PAID_PLAN_IDS = new Set(['pro', 'premium', 'platinum']);
+
+const isPaidPlan = (planId) => PAID_PLAN_IDS.has(String(planId || '').toLowerCase());
+
+const toDiscoverCard = (userId, profile, score = 0, extras = {}) => {
   const age = ageFrom(profile.birthday);
+  const likesReceived = Math.max(0, Number(extras.likesReceived) || 0);
+  const isPremium = Boolean(extras.isPremium);
+  const isPopular = Boolean(extras.isPopular) || likesReceived >= 8;
   return {
     id: String(userId),
     userId: String(userId),
@@ -80,7 +95,11 @@ const toDiscoverCard = (userId, profile, score = 0) => {
     pronouns: '',
     active: 'Active recently',
     faceVerified: Boolean(profile.faceVerified),
+    isPremium,
+    isPopular,
+    likesReceived,
     matchScore: score,
+    distanceKm: distanceKmFromScore(score),
     photos: profile.photos || [],
     prompts: [
       profile.prompt ? { prompt: 'Prompt', answer: profile.prompt } : null,
@@ -105,4 +124,5 @@ module.exports = {
   toDiscoverCard,
   genderBucket,
   prefersGender,
+  isPaidPlan,
 };

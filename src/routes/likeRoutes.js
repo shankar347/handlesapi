@@ -1,11 +1,12 @@
 const express = require('express');
-const { requireAuth, requireEmailVerified } = require('../middleware/auth');
-const { status, likeProfile } = require('../controllers/likeController');
+const { requireAuth, requireFullyVerified } = require('../middleware/auth');
+const { status, received, likeProfile } = require('../controllers/likeController');
 
 const router = express.Router();
 
-router.use(requireAuth, requireEmailVerified);
+router.use(requireAuth, requireFullyVerified);
 router.get('/status', status);
+router.get('/received', received);
 router.post('/', likeProfile);
 
 module.exports = router;
