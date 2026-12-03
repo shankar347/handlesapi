@@ -21,7 +21,11 @@ const received = async (req, res, next) => {
 
 const likeProfile = async (req, res, next) => {
   try {
-    const result = await createLike(req.user._id, req.body?.toUserId);
+    const result = await createLike(req.user._id, req.body?.toUserId, {
+      kind: req.body?.kind,
+      photoIndex: req.body?.photoIndex,
+      comment: req.body?.comment,
+    });
     return success(res, {
       message: result.matched ? 'It is a match' : result.created ? 'Like saved' : 'Like already saved',
       statusCode: result.created ? 201 : 200,

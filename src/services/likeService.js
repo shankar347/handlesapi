@@ -64,12 +64,16 @@ const openMatchConversation = async (userA, userB) => {
   return conversation;
 };
 
-const createLike = async (fromUserId, toUserId) => {
+const createLike = async (fromUserId, toUserId, extras = {}) => {
   if (!toUserId || String(fromUserId) === String(toUserId)) {
     const error = new Error('Choose another profile');
     error.statusCode = 400;
     throw error;
   }
+  const kind = extras.kind === 'greeting' ? 'greeting' : 'like';
+  const photoIndex =
+    Number.isFinite(Number(extras.photoIndex)) ? Number(extras.photoIndex) : null;
+  const comment = String(extras.comment || '').trim().slice(0, 280);
   const target = await User.findById(toUserId).select('_id role email').lean();
   if (!target || target.role === 'admin') {
     const error = new Error('Profile not found');
@@ -120,6 +124,9 @@ const createLike = async (fromUserId, toUserId) => {
       fromUser: fromUserId,
       toUser: toUserId,
       consumedFree,
+      kind,
+      photoIndex,
+      comment,
     });
   } catch (error) {
     if (error && error.code === 11000) {
@@ -260,16 +267,21 @@ const listReceivedLikes = async (userId) => {
   if (!inbound.length) return [];
 
   const fromIds = inbound.map((row) => row.fromUser);
-  const [profiles, myOutbound, matches] = await Promise.all([
+  const [profiles, myOutbound, matches, popularCounts] = await Promise.all([
     Profile.find({ userId: { $in: fromIds } })
       .select('userId name photos city prompt bio faceVerified birthday')
       .lean(),
     Like.find({ fromUser: userId, toUser: { $in: fromIds } }).select('toUser').lean(),
     Match.find({ users: userId }).select('users pairKey conversationId').lean(),
+    Like.aggregate([
+      { $match: { toUser: { $in: fromIds } } },
+      { $group: { _id: '$toUser', count: { $sum: 1 } } },
+    ]),
   ]);
 
   const profileByUser = new Map(profiles.map((p) => [String(p.userId), p]));
   const likedBack = new Set(myOutbound.map((row) => String(row.toUser)));
+  const likesOnThem = new Map(popularCounts.map((row) => [String(row._id), row.count]));
   const matchedIds = new Set();
   matches.forEach((m) => {
     (m.users || []).forEach((id) => {
@@ -277,27 +289,49 @@ const listReceivedLikes = async (userId) => {
     });
   });
 
-  return inbound
+  const rows = inbound
     .map((row) => {
       const fromId = String(row.fromUser);
       const profile = profileByUser.get(fromId);
       if (!profile?.name) return null;
       // Hide already-matched likes from the inbox.
       if (matchedIds.has(fromId)) return null;
+      const isGreeting = row.kind === 'greeting';
+      const received = likesOnThem.get(fromId) || 0;
+      const isTop = received >= 8;
       return {
         id: String(row._id),
         userId: fromId,
         name: profile.name,
-        photo: profile.photos?.[0] || null,
+        photo:
+          (Number.isFinite(row.photoIndex) && profile.photos?.[row.photoIndex]) ||
+          profile.photos?.[0] ||
+          null,
         city: profile.city || '',
         faceVerified: Boolean(profile.faceVerified),
-        comment: profile.prompt || profile.bio || 'Liked your profile',
+        kind: isGreeting ? 'greeting' : 'like',
+        isGreeting,
+        isTop,
+        isPopular: isTop,
+        comment:
+          row.comment ||
+          (isGreeting
+            ? 'Sent you a greeting'
+            : profile.prompt || profile.bio || 'Liked your profile'),
         likedPrompt: profile.prompt || '',
         likedBack: likedBack.has(fromId),
         createdAt: row.createdAt,
       };
     })
     .filter(Boolean);
+
+  // Top likes + greetings first, then newest.
+  rows.sort((a, b) => {
+    const score = (row) =>
+      (row.isTop ? 100 : 0) + (row.isGreeting ? 40 : 0) + (row.createdAt ? new Date(row.createdAt).getTime() / 1e13 : 0);
+    return score(b) - score(a);
+  });
+  return rows;
 };
 
 const assertChatAllowed = async (senderId, conversation) => {
@@ -342,5 +376,6 @@ module.exports = {
   entitlementFor,
   assertChatAllowed,
   pairKeyFor,
+  openMatchConversation,
   listReceivedLikes,
 };

@@ -1,5 +1,6 @@
 /**
- * Wipes user-related collections, then seeds 10 Indian/Tamil women (+ 1 viewer man).
+ * Wipes user-related collections, then seeds 5 Indian women (+ 1 viewer man)
+ * with same-person multi photos, inbound likes/greetings, and one ready match.
  * Usage: node scripts/seedDemoProfiles.js
  */
 require('dotenv').config({ path: require('path').resolve(__dirname, '../.env') });
@@ -15,80 +16,26 @@ const Conversation = require('../src/models/Conversation');
 const Message = require('../src/models/Message');
 const { grantTrial } = require('../src/services/subscriptionService');
 const { PLANS } = require('../src/services/platformService');
+const { pairKeyFor, openMatchConversation } = require('../src/services/likeService');
 
 const PASSWORD = 'DemoPass123!';
 
-/** Unsplash portraits that read as South Asian / Indian women. */
-const P = {
-  a1: 'https://images.unsplash.com/photo-1607746882042-944635dfe10e?w=900&q=80',
-  a2: 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?w=900&q=80',
-  a3: 'https://images.unsplash.com/photo-1531746020798-e6953c6e8e04?w=900&q=80',
-  a4: 'https://images.unsplash.com/photo-1524504388940-b1c17226555e?w=900&q=80',
-  b1: 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=900&q=80',
-  b2: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=900&q=80',
-  b3: 'https://images.unsplash.com/photo-1529626455594-4ff0802cfb7e?w=900&q=80',
-  b4: 'https://images.unsplash.com/photo-1488426862026-3ee34a7d66df?w=900&q=80',
-  c1: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=900&q=80',
-  c2: 'https://images.unsplash.com/photo-1509967419530-da38b4704bc8?w=900&q=80',
-  c3: 'https://images.unsplash.com/photo-1500917293891-ef795e70e1f6?w=900&q=80',
-  c4: 'https://images.unsplash.com/photo-1464863979621-258859e62245?w=900&q=80',
-  d1: 'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?w=900&q=80',
-  d2: 'https://images.unsplash.com/photo-1502823403499-6ccfcf4fb453?w=900&q=80',
-  d3: 'https://images.unsplash.com/photo-1526510747491-63f999d46e4c?w=900&q=80',
-  d4: 'https://images.unsplash.com/photo-1548142813-c348350df52b?w=900&q=80',
-  e1: 'https://images.unsplash.com/photo-1589156280159-27698a70f29e?w=900&q=80',
-  e2: 'https://images.unsplash.com/photo-1594744803325-cef8404804d4?w=900&q=80',
-  e3: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=900&q=80',
-  e4: 'https://images.unsplash.com/photo-1580489944761-15a19d654956?w=900&q=80',
-  f1: 'https://images.unsplash.com/photo-1610030469983-98e550d6193c?w=900&q=80',
-  f2: 'https://images.unsplash.com/photo-1602233158242-3ba0ac4d2169?w=900&q=80',
-  f3: 'https://images.unsplash.com/photo-1595959183082-7b570b7e08e2?w=900&q=80',
-  f4: 'https://images.unsplash.com/photo-1557053910-d9eadeed1c58?w=900&q=80',
-  g1: 'https://images.unsplash.com/photo-1621784563330-caee0b138a00?w=900&q=80',
-  g2: 'https://images.unsplash.com/photo-1617019114583-affb34d1b3cd?w=900&q=80',
-  g3: 'https://images.unsplash.com/photo-1607746882042-944635dfe10e?w=900&q=80',
-  g4: 'https://images.unsplash.com/photo-1594744803325-cef8404804d4?w=900&q=80',
-  h1: 'https://images.unsplash.com/photo-1573497019940-1c28c88b4f3e?w=900&q=80',
-  h2: 'https://images.unsplash.com/photo-1567532939604-b6b5b0db2604?w=900&q=80',
-  h3: 'https://images.unsplash.com/photo-1546964124-0cce460f38ab?w=900&q=80',
-  h4: 'https://images.unsplash.com/photo-1487412720507-e7ab37603c6f?w=900&q=80',
-  i1: 'https://images.unsplash.com/photo-1619895862022-09114b41f16f?w=900&q=80',
-  i2: 'https://images.unsplash.com/photo-1588516903720-8ceb67f9ef84?w=900&q=80',
-  i3: 'https://images.unsplash.com/photo-1573497019236-17f2067ed9e0?w=900&q=80',
-  i4: 'https://images.unsplash.com/photo-1580489944761-15a19d654956?w=900&q=80',
-  j1: 'https://images.unsplash.com/photo-1598300042247-d088f8ab3a91?w=900&q=80',
-  j2: 'https://images.unsplash.com/photo-1551836022-d5d88e9218df?w=900&q=80',
-  j3: 'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=900&q=80',
-  j4: 'https://images.unsplash.com/photo-1589156280159-27698a70f29e?w=900&q=80',
-};
+/** Same Unsplash id + different crops = same person, different framing. */
+const personShots = (id) => [
+  `https://images.unsplash.com/${id}?auto=format&fit=crop&w=900&h=1200&q=80&crop=faces`,
+  `https://images.unsplash.com/${id}?auto=format&fit=crop&w=900&h=1200&q=80&crop=top`,
+  `https://images.unsplash.com/${id}?auto=format&fit=crop&w=900&h=1100&q=80&crop=center`,
+  `https://images.unsplash.com/${id}?auto=format&fit=crop&w=900&h=1200&q=80&crop=entropy`,
+  `https://images.unsplash.com/${id}?auto=format&fit=crop&w=800&h=1000&q=80&crop=bottom`,
+];
 
 const WOMEN = [
-  {
-    email: 'demo.aliana@handles.local',
-    name: 'Aliana',
-    city: 'Mumbai',
-    state: 'Maharashtra',
-    birthday: '2003-06-18',
-    height: `5'5"`,
-    occupation: 'Graphic Designer',
-    intention: 'Long-term relationship',
-    drinking: 'Sometimes',
-    smoking: 'No',
-    religion: 'Hindu',
-    languages: ['English', 'Hindi', 'Marathi'],
-    interests: ['Music', 'Photography', 'Movies', 'Coffee'],
-    prompt: 'Together we could',
-    bio: 'Mumbai designer. Soft evenings, strong coffee, honest first dates.',
-    photos: [P.a1, P.a2, P.a3, P.a4, P.b3],
-    premium: true,
-    popular: true,
-  },
   {
     email: 'demo.priya@handles.local',
     name: 'Priya',
     city: 'Chennai',
     state: 'Tamil Nadu',
-    birthday: '1998-04-12',
+    birthday: '2003-04-12',
     height: `5'4"`,
     occupation: 'Product designer',
     intention: 'Long-term relationship',
@@ -96,12 +43,14 @@ const WOMEN = [
     smoking: 'No',
     religion: 'Hindu',
     languages: ['Tamil', 'English'],
-    interests: ['Travel', 'Film', 'Cafes'],
+    interests: ['Travel', 'Film', 'Cafes', 'Music'],
     prompt: 'A life goal of mine',
-    bio: 'Chennai-based designer who loves marina walks and filter coffee.',
-    photos: [P.b1, P.b2, P.b3, P.b4, P.a2],
+    bio: 'Chennai designer who loves marina walks and filter coffee.',
+    photos: personShots('photo-1607746882042-944635dfe10e'),
     premium: true,
-    popular: false,
+    popular: true,
+    likesViewer: true,
+    greeting: true,
   },
   {
     email: 'demo.meera@handles.local',
@@ -119,49 +68,11 @@ const WOMEN = [
     interests: ['Hiking', 'Podcasts', 'Art'],
     prompt: 'Best travel story',
     bio: 'Bengaluru nights, Indiranagar cafes, and curiosity over small talk.',
-    photos: [P.c1, P.c2, P.c3, P.c4, P.b1],
+    photos: personShots('photo-1589156280159-27698a70f29e'),
     premium: false,
     popular: true,
-  },
-  {
-    email: 'demo.ananya@handles.local',
-    name: 'Ananya',
-    city: 'Delhi',
-    state: 'Delhi',
-    birthday: '1996-09-03',
-    height: `5'5"`,
-    occupation: 'Software engineer',
-    intention: 'Short - term',
-    drinking: 'Yes',
-    smoking: 'No',
-    religion: 'Hindu',
-    languages: ['Hindi', 'English'],
-    interests: ['Books', 'Running', 'Cooking'],
-    prompt: 'I go crazy for',
-    bio: 'Engineer by day, weekend baker. Looking for thoughtful conversations.',
-    photos: [P.d1, P.d2, P.d3, P.d4, P.e4],
-    premium: false,
-    popular: false,
-  },
-  {
-    email: 'demo.kavya@handles.local',
-    name: 'Kavya',
-    city: 'Hyderabad',
-    state: 'Telangana',
-    birthday: '1997-02-14',
-    height: `5'6"`,
-    occupation: 'Data analyst',
-    intention: 'Life partner',
-    drinking: 'Sometimes',
-    smoking: 'Prefer not to say',
-    religion: 'Hindu',
-    languages: ['Telugu', 'English', 'Hindi'],
-    interests: ['Fitness', 'Food', 'Travel'],
-    prompt: 'A perfect first date',
-    bio: 'Hyderabad weekends mean biryani and a long walk. Kindness first.',
-    photos: [P.e1, P.e2, P.e3, P.e4, P.a3],
-    premium: true,
-    popular: true,
+    likesViewer: true,
+    greeting: false,
   },
   {
     email: 'demo.divya@handles.local',
@@ -179,31 +90,11 @@ const WOMEN = [
     interests: ['Fashion', 'Dance', 'Temple festivals'],
     prompt: 'Typical Sunday',
     bio: 'Coimbatore girl. Temple mornings, filter coffee, and late movie nights.',
-    photos: [P.f1, P.f2, P.f3, P.f4, P.g4],
+    photos: personShots('photo-1594744803325-cef8404804d4'),
     premium: true,
     popular: true,
     likesViewer: true,
-  },
-  {
-    email: 'demo.nisha@handles.local',
-    name: 'Nisha',
-    city: 'Madurai',
-    state: 'Tamil Nadu',
-    birthday: '1997-11-09',
-    height: `5'3"`,
-    occupation: 'Teacher',
-    intention: 'Life partner',
-    drinking: 'No',
-    smoking: 'No',
-    religion: 'Hindu',
-    languages: ['Tamil', 'English', 'Hindi'],
-    interests: ['Reading', 'Cooking', 'Travel'],
-    prompt: 'I geek out on',
-    bio: 'Madurai roots. Quiet evenings, good books, and honest conversations.',
-    photos: [P.g1, P.g2, P.g3, P.g4, P.f2],
-    premium: false,
-    popular: false,
-    likesViewer: true,
+    mutualMatch: true,
   },
   {
     email: 'demo.lakshmi@handles.local',
@@ -221,31 +112,11 @@ const WOMEN = [
     interests: ['Reels', 'Food', 'Beach'],
     prompt: 'Together we could',
     bio: 'Chennai beach walks and idli breakfasts. Looking for someone kind.',
-    photos: [P.h1, P.h2, P.h3, P.h4, P.i1],
+    photos: personShots('photo-1573496359142-b8d87734a5a2'),
     premium: true,
     popular: false,
     likesViewer: true,
-  },
-  {
-    email: 'demo.swetha@handles.local',
-    name: 'Swetha',
-    city: 'Tiruchirappalli',
-    state: 'Tamil Nadu',
-    birthday: '1998-08-28',
-    height: `5'2"`,
-    occupation: 'Nurse',
-    intention: 'Long-term relationship',
-    drinking: 'No',
-    smoking: 'No',
-    religion: 'Christian',
-    languages: ['Tamil', 'English'],
-    interests: ['Music', 'Church', 'Baking'],
-    prompt: 'A perfect first date',
-    bio: 'Trichy weekends mean family, music, and homemade cake.',
-    photos: [P.i1, P.i2, P.i3, P.i4, P.h2],
-    premium: false,
-    popular: true,
-    likesViewer: true,
+    greeting: true,
   },
   {
     email: 'demo.keerthana@handles.local',
@@ -263,7 +134,7 @@ const WOMEN = [
     interests: ['Fitness', 'Finance podcasts', 'Movies'],
     prompt: 'We’ll get along if',
     bio: 'Salem-based CA who loves hill trips and Tamil cinema.',
-    photos: [P.j1, P.j2, P.j3, P.j4, P.f1],
+    photos: personShots('photo-1580489944761-15a19d654956'),
     premium: true,
     popular: true,
     likesViewer: true,
@@ -281,10 +152,7 @@ const VIEWER = {
   height: `5'10"`,
   occupation: 'Architect',
   intention: 'Long-term relationship',
-  photos: [
-    'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=900&q=80',
-    'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=900&q=80',
-  ],
+  photos: personShots('photo-1506794778202-cad84cf45f1d'),
 };
 
 const wipe = async () => {
@@ -396,7 +264,7 @@ const run = async () => {
     faceConsentAt: new Date(),
   });
 
-  // Inbound likes so popular profiles show the + badge (likesReceived >= 8).
+  // Fake inbound volume so popular profiles show as Top likes.
   const popularIds = WOMEN.map((w, i) => (w.popular ? women[i]._id : null)).filter(Boolean);
   const likeDocs = [];
   for (const toUser of popularIds) {
@@ -404,29 +272,63 @@ const run = async () => {
       likeDocs.push({
         fromUser: new mongoose.Types.ObjectId(),
         toUser,
+        kind: 'like',
         createdAt: new Date(Date.now() - n * 3600_000),
       });
     }
   }
 
-  // Real likes from Tamil women → viewer so Likes You tab has people to match.
+  // Real likes / greetings from women → viewer.
   WOMEN.forEach((row, i) => {
-    if (!row.likesViewer) return;
+    if (!row.likesViewer || row.mutualMatch) return;
     likeDocs.push({
       fromUser: women[i]._id,
       toUser: viewer._id,
+      kind: row.greeting ? 'greeting' : 'like',
+      photoIndex: 0,
+      comment: row.greeting ? 'Hey! Liked your vibe 👋' : '',
       createdAt: new Date(Date.now() - (i + 1) * 7200_000),
     });
   });
 
   if (likeDocs.length) await Like.insertMany(likeDocs, { ordered: false });
 
+  // Pre-seed mutual match (Divya ↔ Arjun) so chat is already unlocked.
+  const matchIndex = WOMEN.findIndex((w) => w.mutualMatch);
+  if (matchIndex >= 0) {
+    const partner = women[matchIndex];
+    await Like.create({
+      fromUser: partner._id,
+      toUser: viewer._id,
+      kind: 'like',
+      photoIndex: 1,
+    });
+    await Like.create({
+      fromUser: viewer._id,
+      toUser: partner._id,
+      kind: 'like',
+      photoIndex: 0,
+    });
+    const conversation = await openMatchConversation(viewer._id, partner._id);
+    await Match.create({
+      users: [viewer._id, partner._id],
+      pairKey: pairKeyFor(viewer._id, partner._id),
+      conversationId: conversation._id,
+    });
+  }
+
   // eslint-disable-next-line no-console
-  console.log(`Seeded ${WOMEN.length} Indian/Tamil women + 1 viewer (man).`);
+  console.log(`Seeded ${WOMEN.length} Indian women + 1 viewer (man).`);
   // eslint-disable-next-line no-console
   console.log(`Password for all: ${PASSWORD}`);
   // eslint-disable-next-line no-console
-  console.log('Viewer login:', VIEWER.email);
+  console.log('\n=== Login details ===');
+  // eslint-disable-next-line no-console
+  console.log(`Viewer (man):  ${VIEWER.email} / ${PASSWORD}`);
+  // eslint-disable-next-line no-console
+  console.log(`Matched chat:  demo.divya@handles.local / ${PASSWORD}  (already mutual with Arjun)`);
+  // eslint-disable-next-line no-console
+  console.log('Likes you + greetings: Priya, Meera, Lakshmi, Keerthana');
   // eslint-disable-next-line no-console
   console.log(WOMEN.map((w) => w.email).join('\n'));
   await mongoose.disconnect();

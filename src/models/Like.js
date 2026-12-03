@@ -15,6 +15,14 @@ const likeSchema = new mongoose.Schema(
       index: true,
     },
     consumedFree: { type: Boolean, default: false },
+    kind: {
+      type: String,
+      enum: ['like', 'greeting'],
+      default: 'like',
+      index: true,
+    },
+    photoIndex: { type: Number, default: null },
+    comment: { type: String, default: '', maxlength: 280 },
   },
   { timestamps: true },
 );

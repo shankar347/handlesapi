@@ -107,13 +107,15 @@ const toDiscoverCard = (userId, profile, score = 0, extras = {}) => {
     ].filter(Boolean),
     basics: [
       age ? { icon: 'age', label: String(age) } : null,
+      profile.gender ? { icon: 'gender', label: profile.gender } : null,
+      profile.city ? { icon: 'city', label: profile.city } : null,
       profile.height ? { icon: 'height', label: profile.height } : null,
       profile.occupation ? { icon: 'job', label: profile.occupation } : null,
       profile.education ? { icon: 'education', label: profile.education } : null,
       profile.intention ? { icon: 'intention', label: profile.intention } : null,
-      profile.city ? { icon: 'city', label: profile.city } : null,
       profile.religion ? { icon: 'religion', label: profile.religion } : null,
     ].filter(Boolean),
+    bio: profile.bio || '',
   };
 };
 
