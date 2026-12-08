@@ -10,32 +10,84 @@ const {
   ageFrom,
   toDiscoverCard,
   isPaidPlan,
+  planLabel,
+  isBoostedNow,
 } = require('../services/matchPreferences');
 const { currentSubscription, isEligible } = require('../services/platformService');
+const { PLANS } = require('../services/planSeedCatalog');
 
 const badgeExtrasForUsers = async (userIds) => {
   const ids = (userIds || []).filter(Boolean);
-  if (!ids.length) return { premium: new Set(), likes: new Map() };
+  if (!ids.length) {
+    return { premium: new Set(), likes: new Map(), plans: new Map(), boosted: new Set() };
+  }
 
   const now = new Date();
-  const [subs, likeCounts] = await Promise.all([
+  const [subs, likeCounts, boostedProfiles] = await Promise.all([
     Subscription.find({
       userId: { $in: ids },
       status: { $in: ['trial', 'active', 'cancelled'] },
       expiresAt: { $gt: now },
-      planId: { $in: ['pro', 'premium', 'platinum'] },
+      planId: {
+        $in: [
+          'plus_weekly',
+          'plus_monthly',
+          'plus_yearly',
+          'pro_weekly',
+          'pro_monthly',
+          'pro_yearly',
+          'premium_weekly',
+          'premium_monthly',
+          'premium_yearly',
+          'pro',
+          'premium',
+          'platinum',
+        ],
+      },
     })
-      .select('userId planId')
+      .select('userId planId planName')
       .lean(),
     Like.aggregate([
       { $match: { toUser: { $in: ids } } },
       { $group: { _id: '$toUser', count: { $sum: 1 } } },
     ]),
+    Profile.find({
+      userId: { $in: ids },
+      boostedUntil: { $gt: now },
+    })
+      .select('userId boostedUntil')
+      .lean(),
   ]);
 
   const premium = new Set(subs.filter((s) => isPaidPlan(s.planId)).map((s) => String(s.userId)));
+  const plans = new Map();
+  subs.forEach((s) => {
+    const uid = String(s.userId);
+    const prev = plans.get(uid);
+    const rank = {
+      plus_weekly: 1,
+      plus_monthly: 2,
+      plus_yearly: 3,
+      pro_weekly: 4,
+      pro_monthly: 5,
+      pro_yearly: 6,
+      premium_weekly: 7,
+      premium_monthly: 8,
+      premium_yearly: 9,
+      pro: 4,
+      premium: 7,
+      platinum: 9,
+    };
+    if (!prev || (rank[s.planId] || 0) >= (rank[prev.planId] || 0)) {
+      plans.set(uid, {
+        planId: s.planId,
+        planName: s.planName || planLabel(s.planId) || PLANS[s.planId]?.name || '',
+      });
+    }
+  });
   const likes = new Map(likeCounts.map((row) => [String(row._id), row.count]));
-  return { premium, likes };
+  const boosted = new Set(boostedProfiles.map((p) => String(p.userId)));
+  return { premium, likes, plans, boosted };
 };
 
 const parseAgeRange = (value) => {
@@ -61,6 +113,19 @@ const listDiscover = async (req, res, next) => {
 
     const alreadyLiked = await Like.find({ fromUser: req.user._id }).select('toUser').lean();
     const likedIds = new Set(alreadyLiked.map((row) => String(row.toUser)));
+    const Block = require('../models/Block');
+    const blocks = await Block.find({
+      $or: [{ blockerId: req.user._id }, { blockedId: req.user._id }],
+    })
+      .select('blockerId blockedId')
+      .lean();
+    const blockedIds = new Set(
+      blocks.map((row) =>
+        String(row.blockerId) === String(req.user._id)
+          ? String(row.blockedId)
+          : String(row.blockerId),
+      ),
+    );
 
     // Show active members with a profile (email verify not required for discover pool).
     const users = await User.find({
@@ -73,7 +138,9 @@ const listDiscover = async (req, res, next) => {
       .limit(800)
       .lean();
 
-    const ids = users.map((user) => user._id).filter((id) => !likedIds.has(String(id)));
+    const ids = users
+      .map((user) => user._id)
+      .filter((id) => !likedIds.has(String(id)) && !blockedIds.has(String(id)));
     const profiles = await Profile.find({
       userId: { $in: ids },
       name: { $nin: ['', null] },
@@ -131,14 +198,20 @@ const listDiscover = async (req, res, next) => {
       const uid = String(profile.userId);
       const likesReceived = badgeMeta.likes.get(uid) || 0;
       const isPremium = badgeMeta.premium.has(uid);
+      const plan = badgeMeta.plans.get(uid) || {};
+      const isBoosted = badgeMeta.boosted.has(uid) || isBoostedNow(profile);
       if (isPremium) score += 8;
       if (likesReceived >= 8) score += 6;
+      if (isBoosted) score += 40;
       return {
         score,
         card: toDiscoverCard(profile.userId, profile, score, {
           isPremium,
           likesReceived,
           isPopular: likesReceived >= 8,
+          isBoosted,
+          planId: plan.planId || '',
+          planName: plan.planName || '',
         }),
       };
     };
@@ -212,6 +285,11 @@ const getDiscoverProfile = async (req, res, next) => {
       .lean();
 
     const isPremium = Boolean(sub && isEligible(sub) && isPaidPlan(sub.planId));
+    const planId = isPremium ? sub.planId : '';
+    const planName = isPremium
+      ? sub.planName || planLabel(sub.planId) || PLANS[sub.planId]?.name || ''
+      : '';
+    const isBoosted = isBoostedNow(profile);
 
     return success(res, {
       message: 'Profile loaded',
@@ -221,20 +299,68 @@ const getDiscoverProfile = async (req, res, next) => {
             isPremium,
             likesReceived,
             isPopular: likesReceived >= 8,
+            isBoosted,
+            planId,
+            planName,
           }),
+          // Full public profile payload — every registered field eligible for display.
+          // Never include email, phone, facePhotoUrl, shareToken, discovery/privacy settings.
           bio: profile.bio || '',
           prompt: profile.prompt || '',
+          prompts:
+            Array.isArray(profile.prompts) && profile.prompts.length
+              ? profile.prompts
+                  .map((row, index) => ({
+                    question: row.question || row.prompt || '',
+                    answer: row.answer || '',
+                    order: row.order != null ? row.order : index,
+                  }))
+                  .filter((row) => row.question || row.answer)
+                  .sort((a, b) => a.order - b.order)
+              : [
+                  profile.prompt
+                    ? {
+                        question: 'A little more about me',
+                        answer: profile.prompt,
+                        order: 0,
+                      }
+                    : null,
+                  profile.bio
+                    ? {
+                        question: 'About me',
+                        answer: profile.bio,
+                        order: 1,
+                      }
+                    : null,
+                ].filter(Boolean),
+          name: profile.name || '',
+          gender: profile.gender || '',
+          pronouns: profile.pronouns || '',
+          sexuality: profile.sexuality || '',
+          interestedIn: Array.isArray(profile.interestedIn)
+            ? profile.interestedIn.filter(Boolean)
+            : [],
+          city: profile.city || '',
+          state: profile.state || '',
           height: profile.height || '',
           education: profile.education || '',
           occupation: profile.occupation || '',
           drinking: profile.drinking || '',
           smoking: profile.smoking || '',
           religion: profile.religion || '',
-          languages: profile.languages || [],
-          interests: profile.interests || [],
+          languages: Array.isArray(profile.languages)
+            ? profile.languages.filter(Boolean)
+            : [],
+          interests: Array.isArray(profile.interests)
+            ? profile.interests.filter(Boolean)
+            : [],
           intention: profile.intention || '',
-          birthday: profile.birthday || null,
+          // Keep bio explicit so About me always has a dedicated field.
+          bio: String(profile.bio || '').trim(),
           age: ageFrom(profile.birthday) || '',
+          faceVerified: Boolean(profile.faceVerified),
+          photos: Array.isArray(profile.photos) ? profile.photos.filter(Boolean).slice(0, 8) : [],
+          boostedUntil: profile.boostedUntil || null,
           likedByMe: Boolean(liked),
           likedMe: Boolean(likedYou),
           canChat: Boolean(liked && likedYou),

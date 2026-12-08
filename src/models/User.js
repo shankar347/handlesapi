@@ -23,6 +23,29 @@ const userSchema = new mongoose.Schema(
     notificationPrefs: {
       push: { type: Boolean, default: true },
       inApp: { type: Boolean, default: true },
+      likes: { type: Boolean, default: true },
+      matches: { type: Boolean, default: true },
+      messages: { type: Boolean, default: true },
+      recommendations: { type: Boolean, default: true },
+      verification: { type: Boolean, default: true },
+      subscription: { type: Boolean, default: true },
+      /** When false, message pushes hide message body text. */
+      messagePreview: { type: Boolean, default: true },
+    },
+    privacySettings: {
+      hideAppPreview: { type: Boolean, default: true },
+      showLastActive: { type: Boolean, default: true },
+      shareProfileEnabled: { type: Boolean, default: true },
+      screenshotProtection: { type: Boolean, default: false },
+      profileVisibleInDiscover: { type: Boolean, default: true },
+    },
+    discoverySettings: {
+      ageMin: { type: Number, default: 18 },
+      ageMax: { type: Number, default: 55 },
+      distanceKm: { type: Number, default: 100 },
+      gender: { type: String, default: 'Everyone' },
+      intention: { type: String, default: 'Any' },
+      ageDealbreaker: { type: Boolean, default: false },
     },
     role: { type: String, enum: ['user', 'admin'], default: 'user' },
     status: {
@@ -30,6 +53,7 @@ const userSchema = new mongoose.Schema(
       enum: ['active', 'paused', 'banned'],
       default: 'active',
     },
+    pausedAt: { type: Date, default: null },
   },
   { timestamps: true },
 );

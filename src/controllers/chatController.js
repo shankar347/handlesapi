@@ -7,8 +7,33 @@ const { notifyNewMessage } = require('../services/pushService');
 const { assertChatAllowed } = require('../services/likeService');
 const { notifyOnce } = require('../services/notificationService');
 const { ensureBotUser, openBotConversation } = require('../services/botService');
+const { buildMessageNotification, normalizePrefs } = require('../services/richNotificationService');
+const {
+  absolutizeAudioUrl,
+  uploadVoiceFromPayload,
+} = require('../services/chatAudioService');
 
 const getIo = (req) => req.app.get('io');
+
+const serializeMessage = (m, currentUserId) => {
+  const row = typeof m?.toObject === 'function' ? m.toObject() : m;
+  const type = row.type || 'text';
+  return {
+    id: String(row._id),
+    text: row.text,
+    type,
+    senderId: String(row.senderId),
+    mine: String(row.senderId) === String(currentUserId),
+    createdAt: row.createdAt,
+    read:
+      Array.isArray(row.readBy) &&
+      row.readBy.some((u) => String(u) !== String(row.senderId)),
+    audioUrl: type === 'voice' ? absolutizeAudioUrl(row.audioUrl) : '',
+    audioDuration: type === 'voice' ? Number(row.audioDuration) || 0 : 0,
+    audioFormat: type === 'voice' ? row.audioFormat || '' : '',
+    audioSize: type === 'voice' ? Number(row.audioSize) || 0 : 0,
+  };
+};
 
 const serializeConversation = async (conversation, currentUserId) => {
   const otherId = conversation.participants
@@ -57,6 +82,49 @@ const listConversations = async (req, res, next) => {
   }
 };
 
+const buildMatchContext = async (conversation, currentUserId) => {
+  if (!conversation || conversation.isBot) return null;
+  const otherId = conversation.participants
+    .map((id) => String(id))
+    .find((id) => id !== String(currentUserId));
+  if (!otherId) return null;
+
+  const Like = require('../models/Like');
+  const [myLike, theirLike, otherProfile] = await Promise.all([
+    Like.findOne({ fromUser: currentUserId, toUser: otherId }).lean(),
+    Like.findOne({ fromUser: otherId, toUser: currentUserId }).lean(),
+    Profile.findOne({ userId: otherId }).select('name photos faceVerified').lean(),
+  ]);
+
+  const pickPhoto = (like, profile) => {
+    if (!like || !profile) return null;
+    const idx = Number.isFinite(Number(like.photoIndex)) ? Number(like.photoIndex) : 0;
+    const photos = Array.isArray(profile.photos) ? profile.photos : [];
+    return photos[idx] || photos[0] || null;
+  };
+
+  return {
+    otherUserId: otherId,
+    otherName: otherProfile?.name || 'Match',
+    faceVerified: Boolean(otherProfile?.faceVerified),
+    myLike: myLike
+      ? {
+          kind: myLike.kind || 'like',
+          photoIndex: myLike.photoIndex,
+          comment: myLike.comment || '',
+          photoUrl: pickPhoto(myLike, otherProfile),
+        }
+      : null,
+    theirLike: theirLike
+      ? {
+          kind: theirLike.kind || 'like',
+          photoIndex: theirLike.photoIndex,
+          comment: theirLike.comment || '',
+        }
+      : null,
+  };
+};
+
 const getMessages = async (req, res, next) => {
   try {
     const { id } = req.params;
@@ -82,19 +150,58 @@ const getMessages = async (req, res, next) => {
       { $addToSet: { readBy: req.user._id } },
     );
 
+    const matchContext = await buildMatchContext(conversation, req.user._id);
+
     return success(res, {
       message: 'Messages loaded',
       data: {
         conversationId: id,
-        messages: messages.map((m) => ({
-          id: String(m._id),
-          text: m.text,
-          type: m.type,
-          senderId: String(m.senderId),
-          mine: String(m.senderId) === String(req.user._id),
-          createdAt: m.createdAt,
-        })),
+        otherUserId: matchContext?.otherUserId || null,
+        faceVerified: Boolean(matchContext?.faceVerified),
+        matchContext,
+        messages: messages.map((m) => serializeMessage(m, req.user._id)),
       },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const unmatchConversation = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const conversation = await Conversation.findById(id);
+    if (
+      !conversation ||
+      conversation.isBot ||
+      !conversation.participants.some((p) => String(p) === String(req.user._id))
+    ) {
+      return failure(res, { message: 'Conversation not found', statusCode: 404 });
+    }
+
+    const otherId = conversation.participants
+      .map((p) => String(p))
+      .find((p) => p !== String(req.user._id));
+    const { pairKeyFor } = require('../services/likeService');
+    const Match = require('../models/Match');
+    const Like = require('../models/Like');
+    const pairKey = pairKeyFor(req.user._id, otherId);
+
+    await Promise.all([
+      Match.deleteOne({ pairKey }),
+      Like.deleteMany({
+        $or: [
+          { fromUser: req.user._id, toUser: otherId },
+          { fromUser: otherId, toUser: req.user._id },
+        ],
+      }),
+      Message.deleteMany({ conversationId: conversation._id }),
+      Conversation.deleteOne({ _id: conversation._id }),
+    ]);
+
+    return success(res, {
+      message: 'Unmatched',
+      data: { conversationId: id, otherUserId: otherId },
     });
   } catch (error) {
     return next(error);
@@ -105,15 +212,52 @@ const sendMessage = async (req, res, next) => {
   try {
     const { id } = req.params;
     const requestedType = String(req.body?.type || 'text').toLowerCase();
-    if (requestedType !== 'text' || req.body?.image || req.body?.document || req.body?.fileUrl) {
+    const hasAudioPayload = Boolean(
+      req.body?.audioBase64 || req.body?.audio || req.body?.file,
+    );
+    const isVoice = requestedType === 'voice' || (requestedType === 'text' && hasAudioPayload);
+
+    if (req.body?.image || req.body?.document || req.body?.fileUrl) {
       return failure(res, {
-        message: 'Only text messages are allowed. Photos and documents are disabled.',
+        message: 'Only text and voice messages are allowed. Photos and documents are disabled.',
         statusCode: 400,
-        data: { code: 'TEXT_ONLY' },
+        data: { code: 'UNSUPPORTED_MESSAGE' },
       });
     }
-    const text = String(req.body?.text || '').trim();
-    if (!text) {
+    if (!isVoice && requestedType !== 'text') {
+      return failure(res, {
+        message: 'Only text and voice messages are allowed.',
+        statusCode: 400,
+        data: { code: 'UNSUPPORTED_MESSAGE' },
+      });
+    }
+
+    let text = String(req.body?.text || '').trim();
+    let audioMeta = null;
+
+    if (isVoice) {
+      const audioPayload = req.body?.audioBase64 || req.body?.audio || req.body?.file;
+      if (!audioPayload) {
+        return failure(res, {
+          message: 'Voice audio is required',
+          statusCode: 400,
+          data: { code: 'VOICE_REQUIRED' },
+        });
+      }
+      try {
+        audioMeta = uploadVoiceFromPayload(req.user._id, audioPayload, {
+          duration: req.body?.audioDuration ?? req.body?.duration,
+          format: req.body?.audioFormat || req.body?.format || 'm4a',
+        });
+      } catch (uploadError) {
+        return failure(res, {
+          message: uploadError.message || 'Could not save voice note',
+          statusCode: uploadError.statusCode || 400,
+          data: { code: uploadError.code || 'VOICE_UPLOAD_FAILED' },
+        });
+      }
+      text = text || 'Voice message';
+    } else if (!text) {
       return failure(res, { message: 'Message text required', statusCode: 400 });
     }
 
@@ -138,22 +282,23 @@ const sendMessage = async (req, res, next) => {
       conversationId: conversation._id,
       senderId: req.user._id,
       text,
-      type: 'text',
+      type: isVoice ? 'voice' : 'text',
+      audioUrl: audioMeta?.audioUrl || '',
+      audioDuration: audioMeta?.audioDuration || 0,
+      audioFormat: audioMeta?.audioFormat || '',
+      audioSize: audioMeta?.audioSize || 0,
       readBy: [req.user._id],
     });
 
     conversation.lastMessageAt = new Date();
-    conversation.lastMessageText = text;
+    conversation.lastMessageText = isVoice ? 'Voice message' : text;
     await conversation.save();
 
+    const serialized = serializeMessage(message, req.user._id);
     const payload = {
       conversationId: String(conversation._id),
       message: {
-        id: String(message._id),
-        text: message.text,
-        type: message.type,
-        senderId: String(req.user._id),
-        createdAt: message.createdAt,
+        ...serialized,
         mine: false,
       },
     };
@@ -165,6 +310,7 @@ const sendMessage = async (req, res, next) => {
 
     const senderProfile = await Profile.findOne({ userId: req.user._id }).lean();
     const senderName = senderProfile?.name || 'Someone';
+    const notifyText = isVoice ? 'Sent a voice message' : text;
 
     for (const recipientId of recipients) {
       if (io) {
@@ -173,48 +319,42 @@ const sendMessage = async (req, res, next) => {
           message: { ...payload.message, mine: false },
         });
       }
-      await notifyNewMessage(recipientId, {
-        senderName,
-        text,
+      // Real + bot chats: WhatsApp-style push (sender name/photo + message body).
+      const recipient = await User.findById(recipientId)
+        .select('notificationPrefs')
+        .lean();
+      const prefs = normalizePrefs(recipient?.notificationPrefs);
+      const rich = await buildMessageNotification({
+        recipientId,
+        senderId: req.user._id,
         conversationId: conversation._id,
+        text: notifyText,
+        messageId: message._id,
+        messagePreviewEnabled: prefs.messagePreview !== false,
       });
-      if (!conversation.isBot) {
-        await notifyOnce(recipientId, {
-          dedupeKey: `chat:${message._id}`,
-          type: 'chat_message',
-          title: 'You received a new message',
-          body: 'You received a new message.',
-          data: { route: 'Chat', conversationId: String(conversation._id) },
-          push: false,
-        });
-        await notifyOnce(recipientId, {
-          dedupeKey: `unread:${message._id}`,
-          type: 'unread_messages',
-          title: 'You have unread messages',
-          body: 'You have unread messages.',
-          data: { route: 'Chat', conversationId: String(conversation._id) },
-          push: false,
-        });
-        await notifyOnce(recipientId, {
-          dedupeKey: `waiting:${message._id}`,
-          type: 'waiting_reply',
-          title: 'Your match is waiting for your reply',
-          body: 'Your match is waiting for your reply.',
-          data: { route: 'Chat', conversationId: String(conversation._id) },
-          push: false,
-        });
-      }
+      await notifyOnce(recipientId, {
+        dedupeKey: `chat:${message._id}`,
+        type: rich.type,
+        title: rich.title,
+        body: rich.body,
+        imageUrl: rich.imageUrl,
+        fallbackImageUrl: rich.fallbackImageUrl,
+        actions: rich.actions,
+        data: {
+          ...rich.data,
+          senderName: rich.data?.senderName || senderName,
+        },
+      });
     }
 
     if (io) {
       io.to(`user:${req.user._id}`).emit('chat:message', {
         ...payload,
-        message: { ...payload.message, mine: true },
+        message: { ...serialized, mine: true },
       });
     }
 
-    // Simple bot auto-reply for bot threads
-    if (conversation.isBot) {
+    if (conversation.isBot && !isVoice) {
       setTimeout(async () => {
         try {
           const bot = await ensureBotUser();
@@ -234,11 +374,7 @@ const sendMessage = async (req, res, next) => {
             io.to(`user:${req.user._id}`).emit('chat:message', {
               conversationId: String(conversation._id),
               message: {
-                id: String(reply._id),
-                text: reply.text,
-                type: 'bot',
-                senderId: String(bot._id),
-                createdAt: reply.createdAt,
+                ...serializeMessage(reply, req.user._id),
                 mine: false,
                 fromBot: true,
               },
@@ -260,14 +396,7 @@ const sendMessage = async (req, res, next) => {
       message: 'Message sent',
       statusCode: 201,
       data: {
-        message: {
-          id: String(message._id),
-          text: message.text,
-          type: message.type,
-          senderId: String(req.user._id),
-          mine: true,
-          createdAt: message.createdAt,
-        },
+        message: serialized,
       },
     });
   } catch (error) {
@@ -326,4 +455,5 @@ module.exports = {
   getMessages,
   sendMessage,
   startConversation,
+  unmatchConversation,
 };

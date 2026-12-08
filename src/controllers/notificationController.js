@@ -113,13 +113,34 @@ const markRead = async (req, res, next) => {
 
 const updatePreferences = async (req, res, next) => {
   try {
-    const current = req.user.notificationPrefs || { push: true, inApp: true };
-    const nextPrefs = {
-      push: req.body?.push == null ? current.push !== false : Boolean(req.body.push),
-      inApp: req.body?.inApp == null ? current.inApp !== false : Boolean(req.body.inApp),
-    };
+    const { normalizePrefs, DEFAULT_PREFS, CATEGORY_KEYS } = require('../services/richNotificationService');
+    const current = normalizePrefs(req.user.notificationPrefs);
+    const nextPrefs = { ...current };
+    const keys = ['push', 'inApp', 'messagePreview', ...CATEGORY_KEYS];
+    for (const key of keys) {
+      if (req.body?.[key] != null) nextPrefs[key] = Boolean(req.body[key]);
+    }
     await User.findByIdAndUpdate(req.user._id, { notificationPrefs: nextPrefs });
-    return success(res, { message: 'Preferences saved', data: { notificationPrefs: nextPrefs } });
+    return success(res, {
+      message: 'Preferences saved',
+      data: { notificationPrefs: nextPrefs, defaults: DEFAULT_PREFS },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const getPreferences = async (req, res, next) => {
+  try {
+    const { normalizePrefs, DEFAULT_PREFS } = require('../services/richNotificationService');
+    const user = await User.findById(req.user._id).select('notificationPrefs').lean();
+    return success(res, {
+      message: 'Preferences loaded',
+      data: {
+        notificationPrefs: normalizePrefs(user?.notificationPrefs),
+        defaults: DEFAULT_PREFS,
+      },
+    });
   } catch (error) {
     return next(error);
   }
@@ -132,4 +153,5 @@ module.exports = {
   listNotifications,
   markRead,
   updatePreferences,
+  getPreferences,
 };

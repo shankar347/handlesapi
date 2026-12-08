@@ -7,12 +7,14 @@ const {
   listNotifications,
   markRead,
   updatePreferences,
+  getPreferences,
 } = require('../controllers/notificationController');
 
 const router = express.Router();
 
 router.use(requireAuth);
 router.get('/', listNotifications);
+router.get('/preferences', getPreferences);
 router.patch('/preferences', updatePreferences);
 router.post('/device', registerDevice);
 router.delete('/device', unregisterDevice);

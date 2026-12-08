@@ -73,15 +73,56 @@ const distanceKmFromScore = (score) => {
   return 240;
 };
 
-const PAID_PLAN_IDS = new Set(['pro', 'premium', 'platinum']);
+const PAID_PLAN_IDS = new Set([
+  'plus_weekly',
+  'plus_monthly',
+  'plus_yearly',
+  'pro_weekly',
+  'pro_monthly',
+  'pro_yearly',
+  'premium_weekly',
+  'premium_monthly',
+  'premium_yearly',
+  'pro',
+  'premium',
+  'platinum',
+]);
 
-const isPaidPlan = (planId) => PAID_PLAN_IDS.has(String(planId || '').toLowerCase());
+const isPaidPlan = (planId) => {
+  const id = String(planId || '').toLowerCase();
+  if (!id || id === 'trial' || id.startsWith('boost_')) return false;
+  if (PAID_PLAN_IDS.has(id)) return true;
+  try {
+    // Lazy require avoids circular init with platformService ensureSeeded.
+    const { isPaidPlanId } = require('./packageCatalogService');
+    return isPaidPlanId(id);
+  } catch {
+    return false;
+  }
+};
+
+const planLabel = (planId) => {
+  const id = String(planId || '').toLowerCase();
+  if (id === 'trial') return 'Trial';
+  if (id.startsWith('premium_') || id === 'premium' || id === 'platinum') return 'Ultra';
+  if (id.startsWith('pro_') || id === 'pro') return 'Premium';
+  if (id.startsWith('plus_')) return 'Plus';
+  return '';
+};
+
+const isBoostedNow = (profile, now = new Date()) => {
+  if (!profile?.boostedUntil) return false;
+  return new Date(profile.boostedUntil).getTime() > now.getTime();
+};
 
 const toDiscoverCard = (userId, profile, score = 0, extras = {}) => {
   const age = ageFrom(profile.birthday);
   const likesReceived = Math.max(0, Number(extras.likesReceived) || 0);
-  const isPremium = Boolean(extras.isPremium);
+  const planId = extras.planId || '';
+  const isPremium = Boolean(extras.isPremium) || isPaidPlan(planId);
   const isPopular = Boolean(extras.isPopular) || likesReceived >= 8;
+  const isBoosted =
+    typeof extras.isBoosted === 'boolean' ? extras.isBoosted : isBoostedNow(profile);
   return {
     id: String(userId),
     userId: String(userId),
@@ -92,11 +133,15 @@ const toDiscoverCard = (userId, profile, score = 0, extras = {}) => {
     city: profile.city || '',
     state: profile.state || '',
     occupation: profile.occupation || '',
-    pronouns: '',
+    pronouns: profile.pronouns || '',
+    sexuality: profile.sexuality || '',
     active: 'Active recently',
     faceVerified: Boolean(profile.faceVerified),
     isPremium,
     isPopular,
+    isBoosted,
+    planId: planId || null,
+    planName: extras.planName || planLabel(planId) || null,
     likesReceived,
     matchScore: score,
     distanceKm: distanceKmFromScore(score),
@@ -116,6 +161,12 @@ const toDiscoverCard = (userId, profile, score = 0, extras = {}) => {
       profile.religion ? { icon: 'religion', label: profile.religion } : null,
     ].filter(Boolean),
     bio: profile.bio || '',
+    height: profile.height || '',
+    education: profile.education || '',
+    religion: profile.religion || '',
+    interests: profile.interests || [],
+    languages: profile.languages || [],
+    intention: profile.intention || '',
   };
 };
 
@@ -127,4 +178,6 @@ module.exports = {
   genderBucket,
   prefersGender,
   isPaidPlan,
+  planLabel,
+  isBoostedNow,
 };

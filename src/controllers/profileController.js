@@ -1,11 +1,24 @@
 const Profile = require('../models/Profile');
 const User = require('../models/User');
 const { success, failure } = require('../utils/apiResponse');
+const {
+  MAX_PHOTOS,
+  normalizePhotoList,
+  uploadPhotoFromPayload,
+  absolutize,
+  newShareToken,
+  sharePublicUrl,
+  shareAppSchemeUrl,
+} = require('../services/profileMediaService');
+const { currentSubscription, isEligible } = require('../services/platformService');
+const { isPaidPlan, planLabel } = require('../services/matchPreferences');
 
 const PROFILE_FIELDS = [
   'name',
   'birthday',
   'gender',
+  'pronouns',
+  'sexuality',
   'interestedIn',
   'city',
   'state',
@@ -21,15 +34,82 @@ const PROFILE_FIELDS = [
   'prompt',
   'bio',
   'photos',
+  'primaryPhotoIndex',
+  'prompts',
 ];
+
+const ageFromBirthday = (birthday) => {
+  if (!birthday) return null;
+  const ms = Date.now() - new Date(birthday).getTime();
+  if (Number.isNaN(ms)) return null;
+  return Math.max(18, Math.floor(ms / (365.25 * 24 * 60 * 60 * 1000)));
+};
+
+const presentProfile = (profile, extras = {}) => {
+  const photos = (profile.photos || []).map((p) => absolutize(p) || p);
+  const primary = Math.min(
+    Math.max(0, Number(profile.primaryPhotoIndex) || 0),
+    Math.max(0, photos.length - 1),
+  );
+  return {
+    ...profile,
+    photos,
+    primaryPhotoIndex: primary,
+    primaryPhoto: photos[primary] || photos[0] || '',
+    age: ageFromBirthday(profile.birthday),
+    ...extras,
+  };
+};
+
+const ensureShareToken = async (profile) => {
+  if (profile.shareToken) return profile;
+  profile.shareToken = newShareToken();
+  profile.shareEnabled = profile.shareEnabled !== false;
+  await profile.save();
+  return profile;
+};
 
 const getMyProfile = async (req, res, next) => {
   try {
-    const profile = await Profile.findOne({ userId: req.user._id });
+    let profile = await Profile.findOne({ userId: req.user._id });
     if (!profile) {
       return failure(res, { message: 'Profile not found', statusCode: 404 });
     }
-    return success(res, { message: 'Profile loaded', data: { profile } });
+    profile = await ensureShareToken(profile);
+    const user = await User.findById(req.user._id)
+      .select('status pausedAt privacySettings discoverySettings notificationPrefs email phone')
+      .lean();
+    const subscription = await currentSubscription(req.user._id);
+    const eligible = Boolean(subscription && isEligible(subscription) && isPaidPlan(subscription.planId));
+    return success(res, {
+      message: 'Profile loaded',
+      data: {
+        profile: presentProfile(profile.toObject()),
+        account: {
+          status: user?.status || 'active',
+          paused: user?.status === 'paused',
+          pausedAt: user?.pausedAt || null,
+          email: user?.email || '',
+          phone: user?.phone || '',
+        },
+        privacySettings: user?.privacySettings || {},
+        discoverySettings: user?.discoverySettings || {},
+        notificationPrefs: user?.notificationPrefs || {},
+        membership: {
+          eligible,
+          planId: subscription?.planId || null,
+          planName: subscription?.planName || planLabel(subscription?.planId) || '',
+          expiresAt: subscription?.expiresAt || null,
+          status: subscription?.status || 'free',
+        },
+        share: {
+          enabled: profile.shareEnabled !== false && user?.privacySettings?.shareProfileEnabled !== false,
+          token: profile.shareToken,
+          url: sharePublicUrl(profile.shareToken),
+          appUrl: shareAppSchemeUrl(profile.shareToken),
+        },
+      },
+    });
   } catch (error) {
     return next(error);
   }
@@ -43,15 +123,35 @@ const updateMyProfile = async (req, res, next) => {
         updates[key] = req.body[key];
       }
     }
-    if (updates.birthday) {
-      updates.birthday = new Date(updates.birthday);
-    }
+    if (updates.birthday) updates.birthday = new Date(updates.birthday);
     if (typeof updates.languages === 'string') {
       updates.languages = updates.languages
         .split(',')
         .map((item) => item.trim())
         .filter(Boolean);
     }
+    if (updates.photos) {
+      const normalized = normalizePhotoList(updates.photos, updates.primaryPhotoIndex);
+      if (normalized.photos.length > MAX_PHOTOS) {
+        return failure(res, {
+          message: `You can upload up to ${MAX_PHOTOS} photos`,
+          statusCode: 400,
+        });
+      }
+      updates.photos = normalized.photos;
+      updates.primaryPhotoIndex = normalized.primaryPhotoIndex;
+    }
+    if (updates.prompts) {
+      updates.prompts = (Array.isArray(updates.prompts) ? updates.prompts : [])
+        .map((row, index) => ({
+          question: String(row.question || row.prompt || '').trim().slice(0, 120),
+          answer: String(row.answer || '').trim().slice(0, 500),
+          order: Number.isFinite(Number(row.order)) ? Number(row.order) : index,
+        }))
+        .filter((row) => row.question && row.answer)
+        .slice(0, 6);
+    }
+
     const profile = await Profile.findOneAndUpdate(
       { userId: req.user._id },
       { $set: updates },
@@ -71,7 +171,7 @@ const updateMyProfile = async (req, res, next) => {
     return success(res, {
       message: 'Profile updated',
       data: {
-        profile,
+        profile: presentProfile(profile.toObject()),
         onboardingComplete: requiredDone || req.user.onboardingComplete,
       },
     });
@@ -80,4 +180,321 @@ const updateMyProfile = async (req, res, next) => {
   }
 };
 
-module.exports = { getMyProfile, updateMyProfile };
+const uploadPhotos = async (req, res, next) => {
+  try {
+    const items = Array.isArray(req.body?.images)
+      ? req.body.images
+      : req.body?.imageBase64
+        ? [req.body.imageBase64]
+        : [];
+    if (!items.length) {
+      return failure(res, { message: 'Provide imageBase64 or images[]', statusCode: 400 });
+    }
+
+    let profile = await Profile.findOne({ userId: req.user._id });
+    if (!profile) {
+      return failure(res, { message: 'Profile not found', statusCode: 404 });
+    }
+
+    const current = [...(profile.photos || [])];
+    const room = MAX_PHOTOS - current.length;
+    if (room <= 0) {
+      return failure(res, {
+        message: `Maximum of ${MAX_PHOTOS} photos reached`,
+        statusCode: 400,
+      });
+    }
+
+    const uploaded = [];
+    for (const item of items.slice(0, room)) {
+      uploaded.push(uploadPhotoFromPayload(req.user._id, item));
+    }
+    profile.photos = [...current, ...uploaded].slice(0, MAX_PHOTOS);
+    if (!profile.photos.length) profile.primaryPhotoIndex = 0;
+    await profile.save();
+
+    return success(res, {
+      message: 'Photos uploaded',
+      statusCode: 201,
+      data: { profile: presentProfile(profile.toObject()), uploaded },
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return failure(res, { message: error.message, statusCode: error.statusCode });
+    }
+    return next(error);
+  }
+};
+
+const deletePhoto = async (req, res, next) => {
+  try {
+    const index = Number(req.params.photoId);
+    const profile = await Profile.findOne({ userId: req.user._id });
+    if (!profile) {
+      return failure(res, { message: 'Profile not found', statusCode: 404 });
+    }
+    if (!Number.isInteger(index) || index < 0 || index >= (profile.photos || []).length) {
+      return failure(res, { message: 'Photo not found', statusCode: 404 });
+    }
+    profile.photos.splice(index, 1);
+    if (profile.primaryPhotoIndex >= profile.photos.length) {
+      profile.primaryPhotoIndex = 0;
+    }
+    await profile.save();
+    return success(res, {
+      message: 'Photo removed',
+      data: { profile: presentProfile(profile.toObject()) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const reorderPhotos = async (req, res, next) => {
+  try {
+    const order = Array.isArray(req.body?.order) ? req.body.order.map(Number) : null;
+    const photos = Array.isArray(req.body?.photos) ? req.body.photos : null;
+    const profile = await Profile.findOne({ userId: req.user._id });
+    if (!profile) {
+      return failure(res, { message: 'Profile not found', statusCode: 404 });
+    }
+    if (photos) {
+      const normalized = normalizePhotoList(photos, req.body?.primaryPhotoIndex);
+      profile.photos = normalized.photos;
+      profile.primaryPhotoIndex = normalized.primaryPhotoIndex;
+    } else if (order && order.length === profile.photos.length) {
+      const next = order.map((i) => profile.photos[i]).filter(Boolean);
+      if (next.length !== profile.photos.length) {
+        return failure(res, { message: 'Invalid photo order', statusCode: 400 });
+      }
+      profile.photos = next;
+      profile.primaryPhotoIndex = 0;
+    } else {
+      return failure(res, { message: 'Provide photos[] or order[]', statusCode: 400 });
+    }
+    await profile.save();
+    return success(res, {
+      message: 'Photos reordered',
+      data: { profile: presentProfile(profile.toObject()) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const setPrimaryPhoto = async (req, res, next) => {
+  try {
+    const index = Number(req.params.photoId);
+    const profile = await Profile.findOne({ userId: req.user._id });
+    if (!profile) {
+      return failure(res, { message: 'Profile not found', statusCode: 404 });
+    }
+    if (!Number.isInteger(index) || index < 0 || index >= (profile.photos || []).length) {
+      return failure(res, { message: 'Photo not found', statusCode: 404 });
+    }
+    const normalized = normalizePhotoList(profile.photos, index);
+    profile.photos = normalized.photos;
+    profile.primaryPhotoIndex = 0;
+    await profile.save();
+    return success(res, {
+      message: 'Primary photo updated',
+      data: { profile: presentProfile(profile.toObject()) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const createOrGetShareLink = async (req, res, next) => {
+  try {
+    let profile = await Profile.findOne({ userId: req.user._id });
+    if (!profile) {
+      return failure(res, { message: 'Profile not found', statusCode: 404 });
+    }
+    const user = await User.findById(req.user._id).select('status privacySettings').lean();
+    if (user?.status === 'banned') {
+      return failure(res, { message: 'Account unavailable', statusCode: 403 });
+    }
+    const regenerate = Boolean(req.body?.regenerate);
+    if (regenerate || !profile.shareToken) {
+      profile.shareToken = newShareToken();
+      profile.shareRegeneratedAt = new Date();
+    }
+    if (req.body?.enabled != null) {
+      profile.shareEnabled = Boolean(req.body.enabled);
+    } else {
+      profile.shareEnabled = true;
+    }
+    await profile.save();
+    if (req.body?.enabled != null) {
+      await User.findByIdAndUpdate(req.user._id, {
+        'privacySettings.shareProfileEnabled': Boolean(req.body.enabled),
+      });
+    }
+    return success(res, {
+      message: 'Share link ready',
+      data: {
+        share: {
+          enabled: profile.shareEnabled,
+          token: profile.shareToken,
+          url: sharePublicUrl(profile.shareToken),
+          appUrl: shareAppSchemeUrl(profile.shareToken),
+          message: `Check out my profile on Handles 💚\nLet's connect!\n${sharePublicUrl(profile.shareToken)}`,
+        },
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const patchShareStatus = async (req, res, next) => {
+  try {
+    const profile = await Profile.findOne({ userId: req.user._id });
+    if (!profile) {
+      return failure(res, { message: 'Profile not found', statusCode: 404 });
+    }
+    if (req.body?.enabled != null) {
+      profile.shareEnabled = Boolean(req.body.enabled);
+      await User.findByIdAndUpdate(req.user._id, {
+        'privacySettings.shareProfileEnabled': Boolean(req.body.enabled),
+      });
+    }
+    if (req.body?.regenerate) {
+      profile.shareToken = newShareToken();
+      profile.shareRegeneratedAt = new Date();
+    }
+    await ensureShareToken(profile);
+    await profile.save();
+    return success(res, {
+      message: 'Share settings updated',
+      data: {
+        share: {
+          enabled: profile.shareEnabled,
+          token: profile.shareToken,
+          url: sharePublicUrl(profile.shareToken),
+          appUrl: shareAppSchemeUrl(profile.shareToken),
+        },
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/** Public JSON for shared profile (no auth). */
+const getSharedProfile = async (req, res, next) => {
+  try {
+    const token = String(req.params.token || '').trim();
+    if (!token || token.length < 16) {
+      return failure(res, { message: 'Invalid share link', statusCode: 404 });
+    }
+    const profile = await Profile.findOne({ shareToken: token, shareEnabled: true }).lean();
+    if (!profile) {
+      return failure(res, { message: 'This profile is unavailable', statusCode: 404 });
+    }
+    const user = await User.findById(profile.userId).select('status privacySettings').lean();
+    if (!user || user.status === 'banned' || user.privacySettings?.shareProfileEnabled === false) {
+      return failure(res, { message: 'This profile is unavailable', statusCode: 404 });
+    }
+    const photos = (profile.photos || []).map((p) => absolutize(p) || p).filter(Boolean);
+    const primary = photos[profile.primaryPhotoIndex] || photos[0] || '';
+    return success(res, {
+      message: 'Shared profile',
+      data: {
+        profile: {
+          name: profile.name || 'Handles member',
+          age: ageFromBirthday(profile.birthday),
+          city: profile.city || '',
+          intention: profile.intention || '',
+          bio: profile.bio || '',
+          interests: (profile.interests || []).slice(0, 12),
+          prompts: (profile.prompts || []).slice(0, 3),
+          prompt: profile.prompt || '',
+          primaryPhoto: primary,
+          photos: photos.slice(0, 3),
+          faceVerified: Boolean(profile.faceVerified),
+        },
+        appUrl: shareAppSchemeUrl(token),
+        installUrl: process.env.PUBLIC_INSTALL_URL || 'https://handles.app/download',
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/** Simple HTML preview for browsers / Universal Links fallback. */
+const renderSharedProfilePage = async (req, res, next) => {
+  try {
+    const token = String(req.params.token || '').trim();
+    const profile = await Profile.findOne({ shareToken: token, shareEnabled: true }).lean();
+    const user = profile
+      ? await User.findById(profile.userId).select('status privacySettings').lean()
+      : null;
+    if (
+      !profile ||
+      !user ||
+      user.status === 'banned' ||
+      user.privacySettings?.shareProfileEnabled === false
+    ) {
+      res.status(404).type('html').send(`<!doctype html><html><body style="font-family:system-ui;padding:40px;background:#fff;color:#1E212D">
+        <h1>Profile unavailable</h1><p>This Handles share link is private or no longer active.</p>
+        <a href="${process.env.PUBLIC_INSTALL_URL || 'https://handles.app/download'}">Get the app</a>
+      </body></html>`);
+      return;
+    }
+    const photos = (profile.photos || []).map((p) => absolutize(p) || p).filter(Boolean);
+    const photo = photos[profile.primaryPhotoIndex] || photos[0] || '';
+    const name = profile.name || 'Handles member';
+    const age = ageFromBirthday(profile.birthday);
+    const blurb = (profile.bio || profile.prompt || 'Meet someone new on Handles.').slice(0, 160);
+    const appUrl = shareAppSchemeUrl(token);
+    const install = process.env.PUBLIC_INSTALL_URL || 'https://handles.app/download';
+    res.type('html').send(`<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>${name} on Handles</title>
+<meta property="og:title" content="${name} on Handles"/>
+<meta property="og:description" content="${blurb.replace(/"/g, "'")}"/>
+${photo ? `<meta property="og:image" content="${photo}"/>` : ''}
+<style>
+  body{margin:0;font-family:Georgia,serif;background:#FBF8F3;color:#1A1C1E}
+  .wrap{max-width:420px;margin:0 auto;padding:32px 20px 48px}
+  .card{background:#fff;border:1px solid rgba(30,33,45,.12);border-radius:18px;overflow:hidden}
+  img{width:100%;aspect-ratio:4/5;object-fit:cover;display:block;background:#EEF1F2}
+  .body{padding:20px}
+  h1{font-size:28px;margin:0 0 8px;letter-spacing:-.4px}
+  p{line-height:1.45;color:rgba(30,33,45,.7)}
+  .cta{display:block;margin-top:18px;text-align:center;background:#00ABBB;color:#fff;text-decoration:none;padding:14px 18px;border-radius:14px;font-family:system-ui;font-weight:600}
+  .sec{display:block;margin-top:10px;text-align:center;color:#00ABBB;font-family:system-ui}
+</style></head>
+<body><div class="wrap"><div class="card">
+${photo ? `<img src="${photo}" alt="${name}"/>` : '<div style="height:220px;background:#E8F7F8"></div>'}
+<div class="body">
+<h1>${name}${age ? `, ${age}` : ''}</h1>
+<p>${profile.city ? `${profile.city} · ` : ''}${profile.intention || 'Open to connecting'}</p>
+<p>${blurb}</p>
+<a class="cta" href="${appUrl}">Open in Handles</a>
+<a class="sec" href="${install}">Get the app</a>
+</div></div></div>
+<script>setTimeout(function(){window.location.href="${appUrl}"},800);</script>
+</body></html>`);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+module.exports = {
+  getMyProfile,
+  updateMyProfile,
+  uploadPhotos,
+  deletePhoto,
+  reorderPhotos,
+  setPrimaryPhoto,
+  createOrGetShareLink,
+  patchShareStatus,
+  getSharedProfile,
+  renderSharedProfilePage,
+};

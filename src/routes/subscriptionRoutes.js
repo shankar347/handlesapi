@@ -2,17 +2,21 @@ const express = require('express');
 const { requireAuth, requireEmailVerified } = require('../middleware/auth');
 const {
   getMine,
+  listPackages,
   purchase,
   cancel,
   createOrder,
   verifyPayment,
+  activateBoost,
 } = require('../controllers/subscriptionController');
 
 const router = express.Router();
 
 router.use(requireAuth, requireEmailVerified);
 router.get('/me', getMine);
+router.get('/packages', listPackages);
 router.post('/purchase', purchase);
+router.post('/boost', activateBoost);
 router.post('/razorpay/order', createOrder);
 router.post('/razorpay/verify', verifyPayment);
 router.post('/cancel', cancel);

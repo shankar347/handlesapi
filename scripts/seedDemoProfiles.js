@@ -167,8 +167,8 @@ const wipe = async () => {
   ]);
 };
 
-const grantPremium = async (userId, planId = 'premium') => {
-  const plan = PLANS[planId] || PLANS.premium;
+const grantPremium = async (userId, planId = 'plus_monthly') => {
+  const plan = PLANS[planId] || PLANS.plus_monthly;
   const startsAt = new Date();
   const expiresAt = new Date(startsAt.getTime() + 30 * 24 * 60 * 60 * 1000);
   await Subscription.create({
@@ -192,7 +192,7 @@ const createWoman = async (row, passwordHash) => {
     homeReachedAt: new Date(),
   });
   await grantTrial(user._id).catch(() => {});
-  if (row.premium) await grantPremium(user._id, 'premium');
+  if (row.premium) await grantPremium(user._id, 'plus_monthly');
 
   await Profile.create({
     userId: user._id,

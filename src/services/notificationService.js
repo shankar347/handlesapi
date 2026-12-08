@@ -2,20 +2,49 @@ const AppNotification = require('../models/AppNotification');
 const User = require('../models/User');
 const { sendToUser } = require('./pushService');
 const { emitToUser } = require('./ioHub');
+const {
+  typeCategory,
+  categoryEnabled,
+  normalizePrefs,
+} = require('./richNotificationService');
 
-const notifyOnce = async (userId, {
-  dedupeKey,
-  type,
-  title,
-  body,
-  data = {},
-  push = true,
-}) => {
+const notifyOnce = async (
+  userId,
+  {
+    dedupeKey,
+    type,
+    title,
+    body,
+    data = {},
+    push = true,
+    imageUrl = '',
+    fallbackImageUrl = '',
+    actions = [],
+    category,
+  },
+) => {
   if (!userId || !dedupeKey) return null;
-  const user = await User.findById(userId).select('notificationPrefs').lean();
+
+  const user = await User.findById(userId).select('notificationPrefs status').lean();
   if (!user) return null;
-  const prefs = user.notificationPrefs || {};
+  if (user.status === 'banned') return null;
+
+  const prefs = normalizePrefs(user.notificationPrefs);
+  const resolvedCategory = category || typeCategory(type);
+  if (!categoryEnabled(prefs, resolvedCategory)) return null;
   if (prefs.inApp === false && prefs.push === false) return null;
+
+  const media = String(imageUrl || data.imageUrl || '').trim();
+  const fallback = String(fallbackImageUrl || data.fallbackImageUrl || '').trim();
+  const actionList = Array.isArray(actions) && actions.length ? actions : [];
+
+  const storedData = {
+    ...data,
+    type,
+    ...(media ? { imageUrl: media } : {}),
+    ...(fallback ? { fallbackImageUrl: fallback } : {}),
+    ...(actionList.length ? { actions: actionList } : {}),
+  };
 
   try {
     const doc = await AppNotification.create({
@@ -23,7 +52,7 @@ const notifyOnce = async (userId, {
       type,
       title,
       body,
-      data,
+      data: storedData,
       dedupeKey,
       read: false,
     });
@@ -33,11 +62,17 @@ const notifyOnce = async (userId, {
       type,
       title,
       body,
-      data: { ...data, type, notificationId: String(doc._id) },
+      imageUrl: media,
+      fallbackImageUrl: fallback,
+      actions: actionList,
+      data: {
+        ...storedData,
+        type,
+        notificationId: String(doc._id),
+      },
       createdAt: doc.createdAt,
     };
 
-    // Realtime banner for users who are logged in / app open.
     if (prefs.inApp !== false) {
       emitToUser(userId, 'notification:new', payload);
     }
@@ -46,6 +81,8 @@ const notifyOnce = async (userId, {
       await sendToUser(userId, {
         title,
         body,
+        imageUrl: media,
+        actions: actionList,
         data: payload.data,
       });
     }
@@ -74,6 +111,8 @@ const flushPendingPushes = async (userId, { minutes = 30, limit = 8 } = {}) => {
     const result = await sendToUser(userId, {
       title: row.title,
       body: row.body,
+      imageUrl: row.data?.imageUrl || '',
+      actions: row.data?.actions || [],
       data: {
         ...(row.data || {}),
         type: row.type,

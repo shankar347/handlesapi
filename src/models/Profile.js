@@ -12,6 +12,8 @@ const profileSchema = new mongoose.Schema(
     name: { type: String, trim: true, default: '' },
     birthday: { type: Date, default: null },
     gender: { type: String, default: '' },
+    pronouns: { type: String, default: '' },
+    sexuality: { type: String, default: '' },
     interestedIn: { type: [String], default: [] },
     city: { type: String, default: '' },
     state: { type: String, default: '' },
@@ -26,13 +28,33 @@ const profileSchema = new mongoose.Schema(
     interests: { type: [String], default: [] },
     prompt: { type: String, default: '' },
     bio: { type: String, default: '' },
+    /** Ordered gallery — max 8 enforced in controllers. Index 0 is primary. */
     photos: { type: [String], default: [] },
+    primaryPhotoIndex: { type: Number, default: 0, min: 0, max: 7 },
+    prompts: {
+      type: [
+        {
+          question: { type: String, default: '' },
+          answer: { type: String, default: '' },
+          order: { type: Number, default: 0 },
+        },
+      ],
+      default: [],
+    },
     facePhotoUrl: { type: String, default: '' },
     faceVerified: { type: Boolean, default: false },
     faceVerifiedAt: { type: Date, default: null },
     faceSkipped: { type: Boolean, default: false },
     faceSkippedAt: { type: Date, default: null },
     faceConsentAt: { type: Date, default: null },
+    /** Profile Boost — elevated visibility until this time. */
+    boostedUntil: { type: Date, default: null },
+    /** Unused Boost pack credits (from boost_2 / boost_5 purchases). */
+    boostCredits: { type: Number, default: 0 },
+    /** Public share link token (opaque). */
+    shareToken: { type: String, default: '', index: true },
+    shareEnabled: { type: Boolean, default: true },
+    shareRegeneratedAt: { type: Date, default: null },
   },
   { timestamps: true },
 );

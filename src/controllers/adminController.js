@@ -353,6 +353,7 @@ const listSubscriptions = async (req, res, next) => {
           id: String(row._id),
           userId: String(row.userId),
           email: byId.get(String(row.userId)) || '',
+          planId: row.planId,
           planName: row.planName,
           status: isEligible(row) ? row.status : row.status === 'cancelled' ? 'cancelled' : 'expired',
           startsAt: row.startsAt,

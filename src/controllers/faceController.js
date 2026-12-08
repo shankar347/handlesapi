@@ -54,21 +54,36 @@ const verifyFace = async (req, res, next) => {
         },
         { upsert: true },
       );
-      const { freeLikeLimit } = await getSettings();
-      await notifyOnce(req.user._id, {
-        dedupeKey: `face-success:${req.user._id}`,
-        type: 'face_verified',
-        title: 'Your face verification is successful',
-        body: 'Your face verification is successful.',
-        data: { route: 'Profile' },
-      });
-      await notifyOnce(req.user._id, {
-        dedupeKey: `free-likes-granted:${req.user._id}`,
-        type: 'free_likes',
-        title: `You have ${freeLikeLimit} free likes available`,
-        body: `You have ${freeLikeLimit} free likes available.`,
-        data: { route: 'Discover' },
-      });
+      try {
+        const { freeLikeLimit } = await getSettings();
+        const { buildBrandedNotification } = require('../services/richNotificationService');
+        const verified = buildBrandedNotification({
+          type: 'face_verified',
+          title: 'Your profile is verified!',
+          body: 'Your profile verification is complete.',
+          route: 'Profile',
+          actions: [{ id: 'VIEW_PROFILE', label: 'View Profile' }],
+        });
+        await notifyOnce(req.user._id, {
+          dedupeKey: `face-success:${req.user._id}`,
+          type: verified.type,
+          title: verified.title,
+          body: verified.body,
+          imageUrl: verified.imageUrl,
+          actions: verified.actions,
+          data: verified.data,
+        });
+        await notifyOnce(req.user._id, {
+          dedupeKey: `free-likes-granted:${req.user._id}`,
+          type: 'free_likes',
+          title: `You have ${freeLikeLimit} free likes available`,
+          body: `You have ${freeLikeLimit} free likes available.`,
+          data: { route: 'Discover' },
+        });
+      } catch (notifyError) {
+        // eslint-disable-next-line no-console
+        console.warn('Face scan notify failed', notifyError?.message);
+      }
       return success(res, {
         message: 'Face verified',
         data: { faceVerified: true, faceVerifiedAt: now, scanOnly: true },
@@ -90,13 +105,25 @@ const verifyFace = async (req, res, next) => {
       return failure(res, { message: 'Selfie must be a photo under 1.5 MB', statusCode: 400 });
     }
 
-    const result = analyzeFace(buffer);
+    let result;
+    try {
+      result = analyzeFace(buffer);
+    } catch (analyzeError) {
+      // eslint-disable-next-line no-console
+      console.warn('analyzeFace failed', analyzeError?.message);
+      result = { ok: false, reason: 'decode_error' };
+    }
 
-    await FaceAttempt.create({
-      userId: req.user._id,
-      success: result.ok,
-      reason: result.reason,
-    });
+    try {
+      await FaceAttempt.create({
+        userId: req.user._id,
+        success: result.ok,
+        reason: result.reason,
+      });
+    } catch (attemptError) {
+      // eslint-disable-next-line no-console
+      console.warn('FaceAttempt log failed', attemptError?.message);
+    }
 
     if (!result.ok) {
       buffer.fill(0);
@@ -107,7 +134,13 @@ const verifyFace = async (req, res, next) => {
       });
     }
 
-    const facePhotoUrl = saveFacePhoto(req.user._id, buffer);
+    let facePhotoUrl = '';
+    try {
+      facePhotoUrl = saveFacePhoto(req.user._id, buffer);
+    } catch (saveError) {
+      // eslint-disable-next-line no-console
+      console.warn('Face photo save failed', saveError?.message);
+    }
     buffer.fill(0);
 
     const now = new Date();
@@ -118,28 +151,44 @@ const verifyFace = async (req, res, next) => {
           faceVerified: true,
           faceVerifiedAt: now,
           faceConsentAt: now,
-          facePhotoUrl,
+          ...(facePhotoUrl ? { facePhotoUrl } : {}),
           faceSkipped: false,
         },
       },
       { upsert: true },
     );
 
-    const { freeLikeLimit } = await getSettings();
-    await notifyOnce(req.user._id, {
-      dedupeKey: `face-success:${req.user._id}`,
-      type: 'face_verified',
-      title: 'Your face verification is successful',
-      body: 'Your face verification is successful.',
-      data: { route: 'Profile' },
-    });
-    await notifyOnce(req.user._id, {
-      dedupeKey: `free-likes-granted:${req.user._id}`,
-      type: 'free_likes',
-      title: `You have ${freeLikeLimit} free likes available`,
-      body: `You have ${freeLikeLimit} free likes available.`,
-      data: { route: 'Discover' },
-    });
+    try {
+      const { freeLikeLimit } = await getSettings();
+      const { buildBrandedNotification } = require('../services/richNotificationService');
+      const verified = buildBrandedNotification({
+        type: 'face_verified',
+        title: 'Your profile is verified!',
+        body: 'Your profile verification is complete.',
+        route: 'Profile',
+        actions: [{ id: 'VIEW_PROFILE', label: 'View Profile' }],
+      });
+      await notifyOnce(req.user._id, {
+        dedupeKey: `face-success:${req.user._id}`,
+        type: verified.type,
+        title: verified.title,
+        body: verified.body,
+        imageUrl: verified.imageUrl,
+        actions: verified.actions,
+        data: verified.data,
+      });
+      await notifyOnce(req.user._id, {
+        dedupeKey: `free-likes-granted:${req.user._id}`,
+        type: 'free_likes',
+        title: `You have ${freeLikeLimit} free likes available`,
+        body: `You have ${freeLikeLimit} free likes available.`,
+        data: { route: 'Discover' },
+      });
+    } catch (notifyError) {
+      // Verification must succeed even if push/inbox fails.
+      // eslint-disable-next-line no-console
+      console.warn('Face verify notify failed', notifyError?.message);
+    }
 
     return success(res, {
       message: 'Face verified',

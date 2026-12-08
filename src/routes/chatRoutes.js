@@ -5,6 +5,7 @@ const {
   getMessages,
   sendMessage,
   startConversation,
+  unmatchConversation,
 } = require('../controllers/chatController');
 
 const router = express.Router();
@@ -14,5 +15,6 @@ router.get('/conversations', listConversations);
 router.post('/conversations', startConversation);
 router.get('/conversations/:id/messages', getMessages);
 router.post('/conversations/:id/messages', sendMessage);
+router.post('/conversations/:id/unmatch', unmatchConversation);
 
 module.exports = router;

@@ -1,45 +1,19 @@
 const Payment = require('../models/Payment');
+const Profile = require('../models/Profile');
 const Subscription = require('../models/Subscription');
 const Like = require('../models/Like');
 const { notifyOnce } = require('./notificationService');
 const {
-  PLANS,
   getSettings,
   currentSubscription,
   isEligible,
   daysUntil,
   startTrial,
 } = require('./platformService');
+const { resolvePlan } = require('./packageCatalogService');
 const razorpayService = require('./razorpayService');
 
-const activatePaidPlan = async (userId, plan, paymentMeta = {}) => {
-  const previous = await currentSubscription(userId);
-  const hadPaid = previous && previous.planId !== 'trial';
-  const startsAt = new Date();
-  const base = previous && isEligible(previous) ? new Date(previous.expiresAt) : startsAt;
-  const expiresAt = new Date(base.getTime() + plan.days * 24 * 60 * 60 * 1000);
-
-  let subscription = previous;
-  if (!subscription) {
-    subscription = await Subscription.create({
-      userId,
-      planId: plan.id,
-      planName: plan.name,
-      status: 'active',
-      startsAt,
-      expiresAt,
-    });
-  } else {
-    subscription.planId = plan.id;
-    subscription.planName = plan.name;
-    subscription.status = 'active';
-    subscription.startsAt = subscription.startsAt || startsAt;
-    subscription.expiresAt = expiresAt;
-    subscription.cancelledAt = null;
-    if (hadPaid) subscription.renewedAt = new Date();
-    await subscription.save();
-  }
-
+const markPaymentPaid = async (userId, plan, paymentMeta = {}) => {
   let payment = null;
   if (paymentMeta.paymentId) {
     payment = await Payment.findByIdAndUpdate(
@@ -69,22 +43,101 @@ const activatePaidPlan = async (userId, plan, paymentMeta = {}) => {
       razorpaySignature: paymentMeta.razorpaySignature || '',
     });
   }
+  return payment;
+};
 
+/** One-time Boost packs — credit profile without touching subscription. */
+const activateBoostPack = async (userId, plan, paymentMeta = {}) => {
+  const credits = Math.max(1, Number(plan.boostCount) || 1);
+  const profile = await Profile.findOneAndUpdate(
+    { userId },
+    { $inc: { boostCredits: credits } },
+    { new: true },
+  );
+  if (!profile) {
+    const error = new Error('Profile not found');
+    error.statusCode = 404;
+    throw error;
+  }
+  const payment = await markPaymentPaid(userId, plan, paymentMeta);
   await notifyOnce(userId, {
     dedupeKey: `payment:${payment._id}`,
     type: 'payment_success',
-    title: 'Payment successful',
-    body: `${plan.name} is active. Enjoy unlimited likes and chat with your matches.`,
+    title: 'Boost pack ready',
+    body: `${plan.name} added. You have ${profile.boostCredits} Boost${
+      profile.boostCredits === 1 ? '' : 's'
+    } to use.`,
     data: { route: 'Subscription', planId: plan.id },
+  });
+  const subscription = await currentSubscription(userId);
+  return { subscription, payment, boostCredits: profile.boostCredits };
+};
+
+const activatePaidPlan = async (userId, plan, paymentMeta = {}) => {
+  if (plan.kind === 'boost') {
+    return activateBoostPack(userId, plan, paymentMeta);
+  }
+
+  const previous = await currentSubscription(userId);
+  const hadPaid = previous && previous.planId !== 'trial';
+  const startsAt = new Date();
+  const base = previous && isEligible(previous) ? new Date(previous.expiresAt) : startsAt;
+  const expiresAt = new Date(base.getTime() + plan.days * 24 * 60 * 60 * 1000);
+
+  let subscription = previous;
+  if (!subscription) {
+    subscription = await Subscription.create({
+      userId,
+      planId: plan.id,
+      planName: plan.name,
+      status: 'active',
+      startsAt,
+      expiresAt,
+    });
+  } else {
+    subscription.planId = plan.id;
+    subscription.planName = plan.name;
+    subscription.status = 'active';
+    subscription.startsAt = subscription.startsAt || startsAt;
+    subscription.expiresAt = expiresAt;
+    subscription.cancelledAt = null;
+    if (hadPaid) subscription.renewedAt = new Date();
+    await subscription.save();
+  }
+
+  const payment = await markPaymentPaid(userId, plan, paymentMeta);
+
+  const { buildBrandedNotification } = require('./richNotificationService');
+  const welcome = buildBrandedNotification({
+    type: 'plan_active',
+    title: plan.kind === 'boost' ? 'Boost pack ready' : `Welcome to ${plan.name}!`,
+    body:
+      plan.kind === 'boost'
+        ? `${plan.name} is ready to use.`
+        : hadPaid
+          ? `Your ${plan.name} membership was renewed through ${expiresAt.toDateString()}.`
+          : `Your ${plan.name} membership is now active.`,
+    route: 'Subscription',
+    actions: [{ id: 'EXPLORE_PREMIUM', label: 'Explore Premium' }],
+    extraData: { planId: plan.id },
+  });
+  await notifyOnce(userId, {
+    dedupeKey: `payment:${payment._id}`,
+    type: 'payment_success',
+    title: 'Payment confirmation',
+    body: `${plan.name} · payment successful.`,
+    imageUrl: welcome.imageUrl,
+    actions: welcome.actions,
+    data: { ...welcome.data, type: 'payment_success', planId: plan.id },
   });
   await notifyOnce(userId, {
     dedupeKey: `plan-active:${subscription._id}:${plan.id}:${expiresAt.toISOString()}`,
-    type: 'plan_active',
-    title: `${plan.name} unlocked`,
-    body: hadPaid
-      ? `Your ${plan.name} plan was renewed through ${expiresAt.toDateString()}.`
-      : `Your ${plan.name} plan is live through ${expiresAt.toDateString()}.`,
-    data: { route: 'Subscription', planId: plan.id },
+    type: welcome.type,
+    title: welcome.title,
+    body: welcome.body,
+    imageUrl: welcome.imageUrl,
+    actions: welcome.actions,
+    data: welcome.data,
   });
   if (hadPaid) {
     await notifyOnce(userId, {
@@ -92,7 +145,8 @@ const activatePaidPlan = async (userId, plan, paymentMeta = {}) => {
       type: 'subscription_renewed',
       title: 'Subscription renewed',
       body: `Your ${plan.name} subscription has been renewed.`,
-      data: { route: 'Subscription' },
+      imageUrl: welcome.imageUrl,
+      data: { route: 'Subscription', type: 'subscription_renewed' },
     });
   }
   return { subscription, payment };
@@ -100,7 +154,7 @@ const activatePaidPlan = async (userId, plan, paymentMeta = {}) => {
 
 /** Dev/internal purchase (no gateway). Prefer Razorpay when keys exist. */
 const purchasePlan = async (userId, planId) => {
-  const plan = PLANS[planId];
+  const plan = await resolvePlan(planId, { forPurchase: true });
   if (!plan) {
     const error = new Error('Unknown package');
     error.statusCode = 400;
@@ -110,7 +164,7 @@ const purchasePlan = async (userId, planId) => {
 };
 
 const createRazorpayOrder = async (userId, planId) => {
-  const plan = PLANS[planId];
+  const plan = await resolvePlan(planId, { forPurchase: true });
   if (!plan) {
     const error = new Error('Unknown package');
     error.statusCode = 400;
@@ -164,7 +218,13 @@ const verifyRazorpayPayment = async (
   userId,
   { planId, razorpay_order_id, razorpay_payment_id, razorpay_signature },
 ) => {
-  const plan = PLANS[planId];
+  // Allow inactive packages for verification so in-flight checkouts still complete.
+  let plan;
+  try {
+    plan = await resolvePlan(planId, { forPurchase: false });
+  } catch {
+    plan = null;
+  }
   if (!plan) {
     const error = new Error('Unknown package');
     error.statusCode = 400;

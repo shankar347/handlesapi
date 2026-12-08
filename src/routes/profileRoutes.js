@@ -1,10 +1,27 @@
 const express = require('express');
-const { getMyProfile, updateMyProfile } = require('../controllers/profileController');
+const {
+  getMyProfile,
+  updateMyProfile,
+  uploadPhotos,
+  deletePhoto,
+  reorderPhotos,
+  setPrimaryPhoto,
+  createOrGetShareLink,
+  patchShareStatus,
+  getSharedProfile,
+} = require('../controllers/profileController');
 const { requireAuth } = require('../middleware/auth');
 
 const router = express.Router();
 
 router.get('/me', requireAuth, getMyProfile);
 router.patch('/me', requireAuth, updateMyProfile);
+router.post('/photos', requireAuth, uploadPhotos);
+router.delete('/photos/:photoId', requireAuth, deletePhoto);
+router.patch('/photos/reorder', requireAuth, reorderPhotos);
+router.patch('/photos/:photoId/primary', requireAuth, setPrimaryPhoto);
+router.post('/share', requireAuth, createOrGetShareLink);
+router.patch('/share/status', requireAuth, patchShareStatus);
+router.get('/share/:token', getSharedProfile);
 
 module.exports = router;

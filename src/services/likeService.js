@@ -175,15 +175,25 @@ const createLike = async (fromUserId, toUserId, extras = {}) => {
     }
   }
 
-  const likerProfile = await Profile.findOne({ userId: fromUserId }).select('name').lean();
-  const likerName = likerProfile?.name?.trim() || 'Someone';
+  const {
+    buildLikeNotification,
+    buildMatchNotification,
+  } = require('./richNotificationService');
 
+  const likePush = await buildLikeNotification({
+    recipientId: toUserId,
+    senderId: fromUserId,
+    likeId: like._id,
+  });
   await notifyOnce(toUserId, {
     dedupeKey: `liked-you:${like._id}`,
-    type: 'liked_you',
-    title: 'New like',
-    body: `${likerName} liked your profile. Like them back to match.`,
-    data: { route: 'Likes', fromUserId: String(fromUserId) },
+    type: likePush.type,
+    title: likePush.title,
+    body: likePush.body,
+    imageUrl: likePush.imageUrl,
+    fallbackImageUrl: likePush.fallbackImageUrl,
+    actions: likePush.actions,
+    data: likePush.data,
   });
 
   let matched = false;
@@ -212,35 +222,38 @@ const createLike = async (fromUserId, toUserId, extras = {}) => {
         conversationId = match.conversationId
           ? String(match.conversationId)
           : conversationId;
-        const otherProfiles = await Profile.find({
-          userId: { $in: [fromUserId, toUserId] },
-        })
-          .select('userId name')
-          .lean();
-        const nameOf = (id) =>
-          otherProfiles.find((p) => String(p.userId) === String(id))?.name?.trim() || 'your match';
-
+        const convId = conversationId || String(conversation._id);
+        const forLiker = await buildMatchNotification({
+          recipientId: fromUserId,
+          matchUserId: toUserId,
+          conversationId: convId,
+          matchKey: key,
+        });
+        const forLiked = await buildMatchNotification({
+          recipientId: toUserId,
+          matchUserId: fromUserId,
+          conversationId: convId,
+          matchKey: key,
+        });
         await notifyOnce(fromUserId, {
           dedupeKey: `match:${key}:${fromUserId}`,
-          type: 'new_match',
-          title: 'It’s a match! 🎉',
-          body: `You and ${nameOf(toUserId)} liked each other. Say hello.`,
-          data: {
-            route: 'Matches',
-            conversationId: conversationId || String(conversation._id),
-            matchUserId: String(toUserId),
-          },
+          type: forLiker.type,
+          title: forLiker.title,
+          body: forLiker.body,
+          imageUrl: forLiker.imageUrl,
+          fallbackImageUrl: forLiker.fallbackImageUrl,
+          actions: forLiker.actions,
+          data: forLiker.data,
         });
         await notifyOnce(toUserId, {
           dedupeKey: `match:${key}:${toUserId}`,
-          type: 'new_match',
-          title: 'It’s a match! 🎉',
-          body: `You and ${nameOf(fromUserId)} liked each other. Say hello.`,
-          data: {
-            route: 'Matches',
-            conversationId: conversationId || String(conversation._id),
-            matchUserId: String(fromUserId),
-          },
+          type: forLiked.type,
+          title: forLiked.title,
+          body: forLiked.body,
+          imageUrl: forLiked.imageUrl,
+          fallbackImageUrl: forLiked.fallbackImageUrl,
+          actions: forLiked.actions,
+          data: forLiked.data,
         });
       }
     } else {

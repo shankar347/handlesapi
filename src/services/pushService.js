@@ -3,6 +3,7 @@ const path = require('path');
 const DeviceToken = require('../models/DeviceToken');
 
 let firebaseApp = null;
+const CHANNEL_ID = 'handles_branded';
 
 const loadServiceAccount = () => {
   const {
@@ -48,7 +49,6 @@ const initFirebase = () => {
       return null;
     }
 
-    // Lazy require so the API boots even without firebase credentials.
     // eslint-disable-next-line global-require
     const admin = require('firebase-admin');
     if (admin.apps.length) {
@@ -89,7 +89,28 @@ const deactivateBadTokens = async (tokens, responses = []) => {
   await DeviceToken.updateMany({ token: { $in: bad } }, { active: false });
 };
 
-const sendToUser = async (userId, { title, body, data = {} }) => {
+const stringifyData = (data = {}, title, body) =>
+  Object.fromEntries(
+    Object.entries({
+      ...data,
+      title: title || data.title || '',
+      body: body || data.body || '',
+    })
+      .filter(([, v]) => v !== undefined && v !== null)
+      .map(([k, v]) => {
+        if (typeof v === 'object') return [k, JSON.stringify(v)];
+        return [k, String(v)];
+      }),
+  );
+
+/**
+ * Send FCM to all active devices for a user.
+ * Supports optional rich imageUrl (Android large image + APNs mutable-content hint).
+ */
+const sendToUser = async (
+  userId,
+  { title, body, data = {}, imageUrl = '', actions = [] } = {},
+) => {
   const rows = await DeviceToken.find({ userId, active: true }).lean();
   if (!rows.length) {
     // eslint-disable-next-line no-console
@@ -100,42 +121,51 @@ const sendToUser = async (userId, { title, body, data = {} }) => {
   const app = initFirebase();
   if (!app) {
     // eslint-disable-next-line no-console
-    console.log(`[push:dry-run] user=${userId} title="${title}" body="${body}"`);
+    console.log(`[push:dry-run] user=${userId} title="${title}" body="${body}" image=${imageUrl || '-'}`);
     return { sent: 0, dryRun: true, tokens: rows.length };
   }
 
   // eslint-disable-next-line global-require
   const admin = require('firebase-admin');
-  const stringData = Object.fromEntries(
-    Object.entries({
+  const media = String(imageUrl || data.imageUrl || '').trim();
+  const stringData = stringifyData(
+    {
       ...data,
-      title: title || '',
-      body: body || '',
-    }).map(([k, v]) => [k, String(v ?? '')]),
+      imageUrl: media,
+      fallbackImageUrl: data.fallbackImageUrl || '',
+      actions: Array.isArray(actions) && actions.length ? actions : data.actions || [],
+    },
+    title,
+    body,
   );
 
-  // notification + data → system tray when app is background/killed;
-  // foreground is handled by the app with Notifee (same look as other dating apps).
+  const androidNotification = {
+    channelId: CHANNEL_ID,
+    icon: 'ic_stat_handles',
+    color: '#00ABBB',
+    defaultSound: true,
+    defaultVibrateTimings: true,
+    priority: 'high',
+    visibility: 'public',
+    notificationCount: 1,
+    tag: stringData.notificationId || stringData.type || 'handles',
+  };
+  // HTTPS image → Android expanded rich image when OS/FCM supports it.
+  if (media && /^https:\/\//i.test(media)) {
+    androidNotification.imageUrl = media;
+  }
+
   const message = {
     notification: {
       title: title || 'Handles',
       body: body || '',
+      ...(media && /^https:\/\//i.test(media) ? { image: media } : {}),
     },
     data: stringData,
     android: {
       priority: 'high',
       ttl: 3600 * 1000,
-      notification: {
-        channelId: 'handles_default',
-        icon: 'ic_stat_handles',
-        color: '#00ABBB',
-        defaultSound: true,
-        defaultVibrateTimings: true,
-        priority: 'high',
-        visibility: 'public',
-        notificationCount: 1,
-        tag: stringData.notificationId || stringData.type || 'handles',
-      },
+      notification: androidNotification,
     },
     apns: {
       payload: {
@@ -143,8 +173,11 @@ const sendToUser = async (userId, { title, body, data = {} }) => {
           alert: { title: title || 'Handles', body: body || '' },
           sound: 'default',
           badge: 1,
+          // Enables Notification Service Extension to attach remote images on iOS.
+          'mutable-content': 1,
         },
       },
+      fcmOptions: media && /^https:\/\//i.test(media) ? { image: media } : undefined,
     },
     tokens: rows.map((t) => t.token),
   };
@@ -177,13 +210,16 @@ const sendToUser = async (userId, { title, body, data = {} }) => {
   }
 };
 
-const notifyNewMessage = async (recipientId, { senderName, text, conversationId }) =>
+/** @deprecated Prefer rich notifyOnce — kept for bot onboarding tips. */
+const notifyNewMessage = async (recipientId, { senderName, text, conversationId, imageUrl }) =>
   sendToUser(recipientId, {
     title: senderName || 'New message',
     body: text?.slice(0, 120) || 'You have a new message',
+    imageUrl: imageUrl || '',
     data: {
       type: 'chat_message',
-      conversationId: String(conversationId),
+      conversationId: String(conversationId || ''),
+      route: 'Chat',
     },
   });
 
@@ -191,25 +227,30 @@ const notifyWelcome = async (userId) =>
   sendToUser(userId, {
     title: 'Welcome to Handles',
     body: 'You’re new here — complete your profile and say hello to someone nearby.',
-    data: { type: 'welcome' },
+    data: { type: 'welcome', route: 'Discover' },
   });
 
 const notifyProfileTip = async (userId) =>
   sendToUser(userId, {
     title: 'Tip for more likes',
     body: 'Profiles with 3+ photos and a prompt get noticed faster.',
-    data: { type: 'engagement_tip' },
+    data: { type: 'engagement_tip', route: 'Discover' },
   });
 
-const notifyMatch = async (userId, { name }) =>
+const notifyMatch = async (userId, { name, imageUrl, conversationId }) =>
   sendToUser(userId, {
-    title: 'It’s a match!',
+    title: "It's a Match! 💚",
     body: `You and ${name || 'someone'} liked each other. Start the chat.`,
-    data: { type: 'match' },
+    imageUrl: imageUrl || '',
+    data: {
+      type: 'new_match',
+      route: 'Chat',
+      conversationId: String(conversationId || ''),
+    },
   });
 
 /** Admin broadcast — send the same push to every active device token (chunks of 500). */
-const sendToAll = async ({ title, body, data = {} }) => {
+const sendToAll = async ({ title, body, data = {}, imageUrl = '' }) => {
   const rows = await DeviceToken.find({ active: true }).lean();
   if (!rows.length) {
     return { sent: 0, failed: 0, devices: 0, reason: 'no_tokens' };
@@ -224,13 +265,15 @@ const sendToAll = async ({ title, body, data = {} }) => {
 
   // eslint-disable-next-line global-require
   const admin = require('firebase-admin');
-  const stringData = Object.fromEntries(
-    Object.entries({
+  const media = String(imageUrl || data.imageUrl || '').trim();
+  const stringData = stringifyData(
+    {
       ...data,
       type: data.type || 'admin_broadcast',
-      title: title || '',
-      body: body || '',
-    }).map(([k, v]) => [k, String(v ?? '')]),
+      imageUrl: media,
+    },
+    title,
+    body,
   );
 
   let sent = 0;
@@ -242,18 +285,20 @@ const sendToAll = async ({ title, body, data = {} }) => {
       notification: {
         title: title || 'Handles',
         body: body || '',
+        ...(media && /^https:\/\//i.test(media) ? { image: media } : {}),
       },
       data: stringData,
       android: {
         priority: 'high',
         notification: {
-          channelId: 'handles_default',
+          channelId: CHANNEL_ID,
           icon: 'ic_stat_handles',
           color: '#00ABBB',
           defaultSound: true,
           defaultVibrateTimings: true,
           priority: 'high',
           visibility: 'public',
+          ...(media && /^https:\/\//i.test(media) ? { imageUrl: media } : {}),
         },
       },
       tokens: chunk.map((row) => row.token),
@@ -282,4 +327,5 @@ module.exports = {
   notifyWelcome,
   notifyProfileTip,
   notifyMatch,
+  CHANNEL_ID,
 };

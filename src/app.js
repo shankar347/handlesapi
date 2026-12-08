@@ -36,8 +36,8 @@ app.use(
     allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
   }),
 );
-app.use(express.json({ limit: '3mb' }));
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: '12mb' }));
+app.use(express.urlencoded({ extended: true, limit: '12mb' }));
 app.use(morgan(env.isProduction ? 'combined' : 'dev'));
 app.use(
   '/uploads',
@@ -46,6 +46,17 @@ app.use(
     fallthrough: true,
   }),
 );
+
+// Public profile share preview (Universal Links / App Links fallback).
+app.get('/profile/share/:token', async (req, res, next) => {
+  try {
+    await ensureDatabase();
+  } catch (_) {
+    /* still try */
+  }
+  const { renderSharedProfilePage } = require('./controllers/profileController');
+  return renderSharedProfilePage(req, res, next);
+});
 
 // Connect (or reuse) Mongo before any route that uses Mongoose.
 app.use(async (req, res, next) => {

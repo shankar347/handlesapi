@@ -9,6 +9,16 @@ const {
   patchSettings,
   broadcastPush,
 } = require('../controllers/adminController');
+const {
+  packageStats,
+  listPackages,
+  getPackage,
+  createPackage,
+  updatePackage,
+  patchPackageStatus,
+  removePackage,
+  listPayments,
+} = require('../controllers/adminPackageController');
 
 const router = express.Router();
 
@@ -20,5 +30,14 @@ router.get('/subscriptions', listSubscriptions);
 router.get('/matches', listMatches);
 router.patch('/settings', patchSettings);
 router.post('/push/broadcast', broadcastPush);
+
+router.get('/subscription-packages/stats', packageStats);
+router.get('/subscription-packages', listPackages);
+router.post('/subscription-packages', createPackage);
+router.get('/subscription-packages/:id', getPackage);
+router.put('/subscription-packages/:id', updatePackage);
+router.patch('/subscription-packages/:id/status', patchPackageStatus);
+router.delete('/subscription-packages/:id', removePackage);
+router.get('/payments', listPayments);
 
 module.exports = router;

@@ -4,63 +4,18 @@ const Profile = require('../models/Profile');
 const AppSetting = require('../models/AppSetting');
 const Subscription = require('../models/Subscription');
 const { genderBucket } = require('./matchPreferences');
+const { PLANS } = require('./planSeedCatalog');
+const packageCatalogService = require('./packageCatalogService');
 
 const SETTINGS_KEY = 'platform';
 
-/** Paid packages shown in-app + Razorpay checkout. */
-const PLANS = {
-  pro: {
-    id: 'pro',
-    name: 'Handles Pro',
-    price: 499,
-    days: 30,
-    allowsLikes: true,
-    allowsChat: true,
-    badge: 'Starter',
-    tagline: 'Keep liking and chatting after free likes run out.',
-    perks: [
-      'Unlimited likes while subscribed',
-      'Chat with mutual matches',
-      'See who liked you',
-      'Standard Discover ranking',
-      'Cancel anytime',
-    ],
-  },
-  premium: {
-    id: 'premium',
-    name: 'Handles Premium',
-    price: 999,
-    days: 30,
-    allowsLikes: true,
-    allowsChat: true,
-    badge: 'Most popular',
-    tagline: 'Priority likes and smarter matching for serious dating.',
-    perks: [
-      'Everything in Handles Pro',
-      'Priority likes in Discover',
-      'Advanced filters that stick',
-      'See likes before they expire',
-      'Faster match notifications',
-    ],
-  },
-  platinum: {
-    id: 'platinum',
-    name: 'Handles Platinum',
-    price: 1499,
-    days: 30,
-    allowsLikes: true,
-    allowsChat: true,
-    badge: 'Best value',
-    tagline: 'Maximum visibility and control for people ready to meet.',
-    perks: [
-      'Everything in Handles Premium',
-      'Top placement in Discover',
-      'Undo last pass',
-      'Incognito browsing',
-      'Priority support',
-    ],
-  },
-};
+/** @deprecated Prefer packageCatalogService.resolvePlan — kept for seed/legacy readers. */
+const PAID_PLAN_IDS = new Set(
+  Object.values(PLANS)
+    .filter((plan) => plan.kind === 'subscription')
+    .map((plan) => plan.id)
+    .concat(['pro', 'premium', 'platinum']),
+);
 
 const DEFAULT_FREE_LIKES = {
   woman: 50,
@@ -87,7 +42,6 @@ const ensurePlatform = async () => {
         },
         { upsert: true },
       );
-      // Keep gender defaults current for existing installs.
       await AppSetting.updateOne(
         { key: SETTINGS_KEY },
         {
@@ -110,6 +64,7 @@ const ensurePlatform = async () => {
         });
         await Profile.create({ userId: admin._id, name: 'Handles Admin' });
       }
+      await packageCatalogService.ensureSeeded();
     })().catch((error) => {
       ready = null;
       throw error;
@@ -216,6 +171,7 @@ const startTrial = async (userId) => {
 
 module.exports = {
   PLANS,
+  PAID_PLAN_IDS,
   DEFAULT_FREE_LIKES,
   ensurePlatform,
   getSettings,

@@ -1,13 +1,18 @@
 const env = require('../config/env');
+const Profile = require('../models/Profile');
 const { success, failure } = require('../utils/apiResponse');
-const { currentSubscription, isEligible, PLANS } = require('../services/platformService');
+const { currentSubscription, isEligible } = require('../services/platformService');
 const {
   purchasePlan,
   cancelSubscription,
   createRazorpayOrder,
   verifyRazorpayPayment,
 } = require('../services/subscriptionService');
+const { isPaidPlan, isBoostedNow } = require('../services/matchPreferences');
+const packageCatalogService = require('../services/packageCatalogService');
 const razorpayService = require('../services/razorpayService');
+
+const BOOST_HOURS = 1;
 
 const present = (subscription) => {
   if (!subscription) {
@@ -27,13 +32,80 @@ const present = (subscription) => {
 
 const getMine = async (req, res, next) => {
   try {
-    const subscription = await currentSubscription(req.user._id);
+    const [subscription, profile, catalog] = await Promise.all([
+      currentSubscription(req.user._id),
+      Profile.findOne({ userId: req.user._id }).select('boostedUntil boostCredits').lean(),
+      packageCatalogService.listPackagesMobile(),
+    ]);
     return success(res, {
       message: 'Subscription loaded',
       data: {
         subscription: present(subscription),
-        plans: Object.values(PLANS),
+        boost: {
+          active: isBoostedNow(profile),
+          boostedUntil: profile?.boostedUntil || null,
+          credits: Math.max(0, Number(profile?.boostCredits) || 0),
+        },
+        packages: catalog.packages,
+        boosts: catalog.boosts,
+        plans: catalog.plans,
         razorpayConfigured: razorpayService.isConfigured(),
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const listPackages = async (req, res, next) => {
+  try {
+    const catalog = await packageCatalogService.listPackagesMobile();
+    return success(res, {
+      message: 'Subscription packages loaded',
+      data: catalog,
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/** Activate one Boost credit for 1 hour of Discover visibility. */
+const activateBoost = async (req, res, next) => {
+  try {
+    const profile = await Profile.findOne({ userId: req.user._id });
+    if (!profile) {
+      return failure(res, { message: 'Profile not found', statusCode: 404 });
+    }
+    const credits = Math.max(0, Number(profile.boostCredits) || 0);
+    const subscription = await currentSubscription(req.user._id);
+    const hasPlan =
+      subscription && isEligible(subscription) && isPaidPlan(subscription.planId);
+
+    if (credits < 1 && !hasPlan) {
+      return failure(res, {
+        message: 'Buy a Boost pack or Handles+ to boost your profile.',
+        statusCode: 402,
+        data: { code: 'BOOST_CREDITS_REQUIRED' },
+      });
+    }
+
+    if (credits >= 1) {
+      profile.boostCredits = credits - 1;
+    }
+
+    const now = Date.now();
+    const currentEnd = profile.boostedUntil ? new Date(profile.boostedUntil).getTime() : 0;
+    const base = currentEnd > now ? currentEnd : now;
+    profile.boostedUntil = new Date(base + BOOST_HOURS * 60 * 60 * 1000);
+    await profile.save();
+    return success(res, {
+      message: 'Boost is on — you’re higher in Discover for 1 hour.',
+      data: {
+        boost: {
+          active: true,
+          boostedUntil: profile.boostedUntil,
+          credits: Math.max(0, Number(profile.boostCredits) || 0),
+        },
       },
     });
   } catch (error) {
@@ -138,4 +210,12 @@ const cancel = async (req, res, next) => {
   }
 };
 
-module.exports = { getMine, purchase, cancel, createOrder, verifyPayment };
+module.exports = {
+  getMine,
+  listPackages,
+  purchase,
+  cancel,
+  createOrder,
+  verifyPayment,
+  activateBoost,
+};

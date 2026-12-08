@@ -1,0 +1,162 @@
+const User = require('../models/User');
+const { success, failure } = require('../utils/apiResponse');
+const { normalizePrefs, DEFAULT_PREFS } = require('../services/richNotificationService');
+const { currentSubscription, isEligible } = require('../services/platformService');
+const { isPaidPlan, planLabel } = require('../services/matchPreferences');
+
+const DEFAULT_PRIVACY = {
+  hideAppPreview: true,
+  showLastActive: true,
+  shareProfileEnabled: true,
+  screenshotProtection: false,
+  profileVisibleInDiscover: true,
+};
+
+const DEFAULT_DISCOVERY = {
+  ageMin: 18,
+  ageMax: 55,
+  distanceKm: 100,
+  gender: 'Everyone',
+  intention: 'Any',
+  ageDealbreaker: false,
+};
+
+const getSettings = async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user._id).lean();
+    const subscription = await currentSubscription(req.user._id);
+    return success(res, {
+      message: 'Settings loaded',
+      data: {
+        account: {
+          email: user?.email || '',
+          phone: user?.phone || '',
+          status: user?.status || 'active',
+          paused: user?.status === 'paused',
+          pausedAt: user?.pausedAt || null,
+        },
+        privacySettings: { ...DEFAULT_PRIVACY, ...(user?.privacySettings || {}) },
+        discoverySettings: { ...DEFAULT_DISCOVERY, ...(user?.discoverySettings || {}) },
+        notificationPrefs: normalizePrefs(user?.notificationPrefs),
+        notificationDefaults: DEFAULT_PREFS,
+        membership: {
+          planId: subscription?.planId || null,
+          planName: subscription?.planName || planLabel(subscription?.planId) || '',
+          status: subscription?.status || 'free',
+          expiresAt: subscription?.expiresAt || null,
+          eligible: Boolean(subscription && isEligible(subscription)),
+          paid: Boolean(subscription && isEligible(subscription) && isPaidPlan(subscription.planId)),
+        },
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const patchPrivacy = async (req, res, next) => {
+  try {
+    const patch = {};
+    for (const key of Object.keys(DEFAULT_PRIVACY)) {
+      if (req.body?.[key] != null) patch[`privacySettings.${key}`] = Boolean(req.body[key]);
+    }
+    if (!Object.keys(patch).length) {
+      return failure(res, { message: 'No privacy fields provided', statusCode: 400 });
+    }
+    const user = await User.findByIdAndUpdate(req.user._id, { $set: patch }, { new: true }).lean();
+    return success(res, {
+      message: 'Privacy settings saved',
+      data: { privacySettings: { ...DEFAULT_PRIVACY, ...(user?.privacySettings || {}) } },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const patchDiscovery = async (req, res, next) => {
+  try {
+    const patch = {};
+    if (req.body?.ageMin != null) patch['discoverySettings.ageMin'] = Math.max(18, Number(req.body.ageMin) || 18);
+    if (req.body?.ageMax != null) patch['discoverySettings.ageMax'] = Math.min(99, Number(req.body.ageMax) || 55);
+    if (req.body?.distanceKm != null) {
+      patch['discoverySettings.distanceKm'] = Math.max(1, Math.min(500, Number(req.body.distanceKm) || 100));
+    }
+    if (req.body?.gender != null) patch['discoverySettings.gender'] = String(req.body.gender);
+    if (req.body?.intention != null) patch['discoverySettings.intention'] = String(req.body.intention);
+    if (req.body?.ageDealbreaker != null) {
+      patch['discoverySettings.ageDealbreaker'] = Boolean(req.body.ageDealbreaker);
+    }
+    const user = await User.findByIdAndUpdate(req.user._id, { $set: patch }, { new: true }).lean();
+    return success(res, {
+      message: 'Discovery settings saved',
+      data: { discoverySettings: { ...DEFAULT_DISCOVERY, ...(user?.discoverySettings || {}) } },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const patchPause = async (req, res, next) => {
+  try {
+    const paused = Boolean(req.body?.paused);
+    const user = await User.findByIdAndUpdate(
+      req.user._id,
+      {
+        $set: {
+          status: paused ? 'paused' : 'active',
+          pausedAt: paused ? new Date() : null,
+          'privacySettings.profileVisibleInDiscover': !paused,
+        },
+      },
+      { new: true },
+    ).lean();
+    return success(res, {
+      message: paused
+        ? 'Profile paused — you won’t appear in Discover'
+        : 'Profile resumed — you’re visible in Discover again',
+      data: {
+        account: {
+          status: user.status,
+          paused: user.status === 'paused',
+          pausedAt: user.pausedAt,
+        },
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const deleteAccount = async (req, res, next) => {
+  try {
+    const confirm = String(req.body?.confirm || '');
+    if (confirm !== 'DELETE') {
+      return failure(res, {
+        message: 'Send confirm: "DELETE" to permanently close this account',
+        statusCode: 400,
+      });
+    }
+    // Soft-close: ban + hide. Payments/subscriptions retained for records.
+    await User.findByIdAndUpdate(req.user._id, {
+      status: 'banned',
+      emailVerified: false,
+      onboardingComplete: false,
+    });
+    return success(res, {
+      message: 'Account closed. Historical payments are retained as required.',
+      data: { closed: true },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+module.exports = {
+  getSettings,
+  patchPrivacy,
+  patchDiscovery,
+  patchPause,
+  deleteAccount,
+  DEFAULT_PRIVACY,
+  DEFAULT_DISCOVERY,
+};
