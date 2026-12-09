@@ -106,7 +106,6 @@ const listDiscover = async (req, res, next) => {
 
     const ageMin = Number(req.query.ageMin) || 18;
     const ageMax = Number(req.query.ageMax) || 99;
-    const ageDealbreaker = String(req.query.ageDealbreaker || 'true') !== 'false';
     const genderFilter = String(req.query.gender || 'preferred');
     const intention = String(req.query.intention || 'Any');
     const cityFilter = String(req.query.city || '').trim();
@@ -147,20 +146,16 @@ const listDiscover = async (req, res, next) => {
     }).lean();
 
     const matchesFilters = (profile, { requireMutual }) => {
-      // The viewer's own gender choice is always enforced; only the other side's preference is relaxable.
-      if (genderFilter === 'preferred' || genderFilter === '' || genderFilter === 'Any') {
-        if (!strictPrefersGender(me.interestedIn, profile.gender)) return false;
-        if (requireMutual && !prefersGender(profile.interestedIn, me.gender)) return false;
-      } else if (genderFilter === 'Everyone') {
-        // open
-      } else if (!strictPrefersGender([genderFilter], profile.gender)) {
-        return false;
-      } else if (requireMutual && !prefersGender(profile.interestedIn, me.gender)) {
-        return false;
-      }
+      // "Interested in" from the profile is the hard boundary; the gender filter can only narrow it.
+      // Old app builds send gender=Everyone by default, so that must never widen the pool.
+      if (!strictPrefersGender(me.interestedIn, profile.gender)) return false;
+      const narrowsGender = !['preferred', '', 'Any', 'Everyone'].includes(genderFilter);
+      if (narrowsGender && !strictPrefersGender([genderFilter], profile.gender)) return false;
+      if (requireMutual && !prefersGender(profile.interestedIn, me.gender)) return false;
 
+      // The age range always applies (old builds send ageDealbreaker=false by default).
       const age = ageFrom(profile.birthday);
-      if (ageDealbreaker && (age == null || age < ageMin || age > ageMax)) {
+      if (age == null || age < ageMin || age > ageMax) {
         return false;
       }
 
@@ -234,7 +229,7 @@ const listDiscover = async (req, res, next) => {
             filters: {
               ageMin,
               ageMax,
-              ageDealbreaker,
+              ageDealbreaker: true,
               gender: genderFilter,
               intention,
               city: cityFilter || null,
