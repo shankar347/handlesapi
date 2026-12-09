@@ -368,12 +368,14 @@ const updateEmail = async (req, res, next) => {
 
 const markHomeReached = async (req, res, next) => {
   try {
-    const profile = await Profile.findOne({ userId: req.user._id }).select('faceVerified').lean();
+    const profile = await Profile.findOne({ userId: req.user._id })
+      .select('faceVerified faceSkipped')
+      .lean();
     const faceVerified = Boolean(profile?.faceVerified);
     const hasEmail = Boolean(req.user.email);
 
-    if (faceVerified) {
-      // Phone-first: face verified is enough for Home
+    if (faceVerified || profile?.faceSkipped) {
+      // Phone-first: face verified (or deferred) is enough for Home
     } else if (hasEmail) {
       if (!req.user.emailVerified) {
         return failure(res, {

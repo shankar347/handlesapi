@@ -359,7 +359,7 @@ const getDiscoverProfile = async (req, res, next) => {
           bio: String(profile.bio || '').trim(),
           age: ageFrom(profile.birthday) || '',
           faceVerified: Boolean(profile.faceVerified),
-          photos: Array.isArray(profile.photos) ? profile.photos.filter(Boolean).slice(0, 8) : [],
+          photos: Array.isArray(profile.photos) ? profile.photos.filter(Boolean).slice(0, 6) : [],
           boostedUntil: profile.boostedUntil || null,
           likedByMe: Boolean(liked),
           likedMe: Boolean(likedYou),

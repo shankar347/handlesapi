@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const MAX_PHOTOS = 8;
+const MAX_PHOTOS = 6;
 const MAX_BYTES = 2_000_000;
 const PROFILES_DIR = path.resolve(__dirname, '../../uploads/profiles');
 
