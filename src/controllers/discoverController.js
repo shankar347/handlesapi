@@ -4,8 +4,8 @@ const Like = require('../models/Like');
 const Subscription = require('../models/Subscription');
 const { success, failure } = require('../utils/apiResponse');
 const {
-  mutualPreference,
   prefersGender,
+  strictPrefersGender,
   locationScore,
   ageFrom,
   toDiscoverCard,
@@ -147,26 +147,27 @@ const listDiscover = async (req, res, next) => {
     }).lean();
 
     const matchesFilters = (profile, { requireMutual }) => {
+      // The viewer's own gender choice is always enforced; only the other side's preference is relaxable.
       if (genderFilter === 'preferred' || genderFilter === '' || genderFilter === 'Any') {
-        if (requireMutual && !mutualPreference(me, profile)) return false;
-        if (!requireMutual && !prefersGender(me.interestedIn, profile.gender)) return false;
+        if (!strictPrefersGender(me.interestedIn, profile.gender)) return false;
+        if (requireMutual && !prefersGender(profile.interestedIn, me.gender)) return false;
       } else if (genderFilter === 'Everyone') {
         // open
-      } else if (!prefersGender([genderFilter], profile.gender)) {
+      } else if (!strictPrefersGender([genderFilter], profile.gender)) {
         return false;
       } else if (requireMutual && !prefersGender(profile.interestedIn, me.gender)) {
         return false;
       }
 
       const age = ageFrom(profile.birthday);
-      if (ageDealbreaker && age != null && (age < ageMin || age > ageMax)) {
+      if (ageDealbreaker && (age == null || age < ageMin || age > ageMax)) {
         return false;
       }
 
       if (intention && intention !== 'Any') {
         const theirs = String(profile.intention || '').toLowerCase();
         const want = String(intention).toLowerCase().slice(0, 8);
-        if (theirs && want && !theirs.includes(want)) return false;
+        if (want && !theirs.includes(want)) return false;
       }
 
       if (cityFilter) {
@@ -178,13 +179,10 @@ const listDiscover = async (req, res, next) => {
     };
 
     let matched = profiles.filter((profile) => matchesFilters(profile, { requireMutual: true }));
-    // Prefer a fuller deck: fall back to one-way prefs, then open pool with names.
+    // Fuller deck may drop only the mutual check — never the viewer's gender/age/intention/city filters.
     if (matched.length < 12) {
       const relaxed = profiles.filter((profile) => matchesFilters(profile, { requireMutual: false }));
       if (relaxed.length > matched.length) matched = relaxed;
-    }
-    if (matched.length < 8) {
-      matched = profiles;
     }
 
     const badgeMeta = await badgeExtrasForUsers(matched.map((p) => p.userId));

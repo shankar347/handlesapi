@@ -43,6 +43,13 @@ const prefersGender = (interestedIn, otherGender) => {
   return wants.has(bucket);
 };
 
+/** Strict version for the viewer's own filter: unknown genders never pass a specific choice. */
+const strictPrefersGender = (interestedIn, otherGender) => {
+  const wants = interestBuckets(interestedIn);
+  if (!wants.size || wants.has('everyone')) return true;
+  return wants.has(genderBucket(otherGender));
+};
+
 /** Mutual preference: each is open to the other's gender. */
 const mutualPreference = (viewer, candidate) =>
   prefersGender(viewer?.interestedIn, candidate?.gender) &&
@@ -177,6 +184,7 @@ module.exports = {
   toDiscoverCard,
   genderBucket,
   prefersGender,
+  strictPrefersGender,
   isPaidPlan,
   planLabel,
   isBoostedNow,
