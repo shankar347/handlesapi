@@ -271,7 +271,18 @@ const createLike = async (fromUserId, toUserId, extras = {}) => {
   };
 };
 
-/** People who liked the current user (not yet matched / still visible). */
+const ageFromBirthday = (birthday) => {
+  if (!birthday) return null;
+  const d = new Date(birthday);
+  if (Number.isNaN(d.getTime())) return null;
+  const now = new Date();
+  let age = now.getFullYear() - d.getFullYear();
+  const m = now.getMonth() - d.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < d.getDate())) age -= 1;
+  return age > 0 && age < 120 ? age : null;
+};
+
+/** People who liked the current user — pending first, matched ones flagged. */
 const listReceivedLikes = async (userId) => {
   const inbound = await Like.find({ toUser: userId })
     .sort({ createdAt: -1 })
@@ -282,7 +293,9 @@ const listReceivedLikes = async (userId) => {
   const fromIds = inbound.map((row) => row.fromUser);
   const [profiles, myOutbound, matches, popularCounts] = await Promise.all([
     Profile.find({ userId: { $in: fromIds } })
-      .select('userId name photos city prompt bio faceVerified birthday')
+      .select(
+        'userId name photos city prompt bio faceVerified birthday gender occupation height education religion intention boostedUntil',
+      )
       .lean(),
     Like.find({ fromUser: userId, toUser: { $in: fromIds } }).select('toUser').lean(),
     Match.find({ users: userId }).select('users pairKey conversationId').lean(),
@@ -295,10 +308,10 @@ const listReceivedLikes = async (userId) => {
   const profileByUser = new Map(profiles.map((p) => [String(p.userId), p]));
   const likedBack = new Set(myOutbound.map((row) => String(row.toUser)));
   const likesOnThem = new Map(popularCounts.map((row) => [String(row._id), row.count]));
-  const matchedIds = new Set();
+  const matchByUser = new Map();
   matches.forEach((m) => {
     (m.users || []).forEach((id) => {
-      if (String(id) !== String(userId)) matchedIds.add(String(id));
+      if (String(id) !== String(userId)) matchByUser.set(String(id), m);
     });
   });
 
@@ -307,8 +320,8 @@ const listReceivedLikes = async (userId) => {
       const fromId = String(row.fromUser);
       const profile = profileByUser.get(fromId);
       if (!profile?.name) return null;
-      // Hide already-matched likes from the inbox.
-      if (matchedIds.has(fromId)) return null;
+      // Matched likes stay visible (flagged) so the person doesn't silently vanish.
+      const match = matchByUser.get(fromId);
       const isGreeting = row.kind === 'greeting';
       const received = likesOnThem.get(fromId) || 0;
       const isTop = received >= 8;
@@ -320,7 +333,17 @@ const listReceivedLikes = async (userId) => {
           (Number.isFinite(row.photoIndex) && profile.photos?.[row.photoIndex]) ||
           profile.photos?.[0] ||
           null,
+        photos: Array.isArray(profile.photos) ? profile.photos.filter(Boolean).slice(0, 6) : [],
         city: profile.city || '',
+        age: ageFromBirthday(profile.birthday),
+        gender: profile.gender || '',
+        occupation: profile.occupation || '',
+        height: profile.height || '',
+        education: profile.education || '',
+        religion: profile.religion || '',
+        intention: profile.intention || '',
+        bio: profile.bio || '',
+        isBoosted: Boolean(profile.boostedUntil && new Date(profile.boostedUntil) > new Date()),
         faceVerified: Boolean(profile.faceVerified),
         kind: isGreeting ? 'greeting' : 'like',
         isGreeting,
@@ -333,15 +356,20 @@ const listReceivedLikes = async (userId) => {
             : profile.prompt || profile.bio || 'Liked your profile'),
         likedPrompt: profile.prompt || '',
         likedBack: likedBack.has(fromId),
+        matched: Boolean(match),
+        conversationId: match?.conversationId ? String(match.conversationId) : null,
         createdAt: row.createdAt,
       };
     })
     .filter(Boolean);
 
-  // Top likes + greetings first, then newest.
+  // Pending likes first (top + greetings boosted), matched ones after, newest within each.
   rows.sort((a, b) => {
     const score = (row) =>
-      (row.isTop ? 100 : 0) + (row.isGreeting ? 40 : 0) + (row.createdAt ? new Date(row.createdAt).getTime() / 1e13 : 0);
+      (row.matched ? -1000 : 0) +
+      (row.isTop ? 100 : 0) +
+      (row.isGreeting ? 40 : 0) +
+      (row.createdAt ? new Date(row.createdAt).getTime() / 1e13 : 0);
     return score(b) - score(a);
   });
   return rows;
