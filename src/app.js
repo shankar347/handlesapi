@@ -97,6 +97,21 @@ app.get('/', (req, res) => {
   });
 });
 
+app.get('/media/:id', async (req, res, next) => {
+  try {
+    if (!/^[a-f0-9]{24}$/i.test(req.params.id)) return res.status(404).end();
+    const Media = require('./models/Media');
+    const media = await Media.findById(req.params.id).select('mime data').lean();
+    if (!media?.data) return res.status(404).end();
+    const body = Buffer.isBuffer(media.data) ? media.data : Buffer.from(media.data.buffer || media.data);
+    res.set('Content-Type', media.mime || 'image/jpeg');
+    res.set('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.send(body);
+  } catch (error) {
+    return next(error);
+  }
+});
+
 app.use(env.apiPrefix, apiRoutes);
 
 app.use(notFoundHandler);

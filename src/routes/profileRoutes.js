@@ -3,6 +3,7 @@ const {
   getMyProfile,
   updateMyProfile,
   uploadPhotos,
+  uploadPhotoOnly,
   deletePhoto,
   reorderPhotos,
   setPrimaryPhoto,
@@ -17,6 +18,7 @@ const router = express.Router();
 router.get('/me', requireAuth, getMyProfile);
 router.patch('/me', requireAuth, updateMyProfile);
 router.post('/photos', requireAuth, uploadPhotos);
+router.post('/photos/upload', requireAuth, uploadPhotoOnly);
 router.delete('/photos/:photoId', requireAuth, deletePhoto);
 router.patch('/photos/reorder', requireAuth, reorderPhotos);
 router.patch('/photos/:photoId/primary', requireAuth, setPrimaryPhoto);

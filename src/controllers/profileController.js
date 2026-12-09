@@ -3,6 +3,7 @@ const User = require('../models/User');
 const { success, failure } = require('../utils/apiResponse');
 const {
   MAX_PHOTOS,
+  isDeviceLocalUri,
   normalizePhotoList,
   uploadPhotoFromPayload,
   absolutize,
@@ -196,7 +197,7 @@ const uploadPhotos = async (req, res, next) => {
       return failure(res, { message: 'Profile not found', statusCode: 404 });
     }
 
-    const current = [...(profile.photos || [])];
+    const current = (profile.photos || []).filter((p) => !isDeviceLocalUri(p));
     const room = MAX_PHOTOS - current.length;
     if (room <= 0) {
       return failure(res, {
@@ -207,7 +208,7 @@ const uploadPhotos = async (req, res, next) => {
 
     const uploaded = [];
     for (const item of items.slice(0, room)) {
-      uploaded.push(uploadPhotoFromPayload(req.user._id, item));
+      uploaded.push(await uploadPhotoFromPayload(req.user._id, item));
     }
     profile.photos = [...current, ...uploaded].slice(0, MAX_PHOTOS);
     if (!profile.photos.length) profile.primaryPhotoIndex = 0;
@@ -218,6 +219,24 @@ const uploadPhotos = async (req, res, next) => {
       statusCode: 201,
       data: { profile: presentProfile(profile.toObject()), uploaded },
     });
+  } catch (error) {
+    if (error.statusCode) {
+      return failure(res, { message: error.message, statusCode: error.statusCode });
+    }
+    return next(error);
+  }
+};
+
+// Stores one image and returns its URL without touching the profile;
+// the client then saves the final ordered list via PATCH /profile/me.
+const uploadPhotoOnly = async (req, res, next) => {
+  try {
+    const payload = req.body?.imageBase64;
+    if (!payload) {
+      return failure(res, { message: 'Provide imageBase64', statusCode: 400 });
+    }
+    const url = await uploadPhotoFromPayload(req.user._id, payload);
+    return success(res, { message: 'Photo uploaded', statusCode: 201, data: { url } });
   } catch (error) {
     if (error.statusCode) {
       return failure(res, { message: error.message, statusCode: error.statusCode });
@@ -490,6 +509,7 @@ module.exports = {
   getMyProfile,
   updateMyProfile,
   uploadPhotos,
+  uploadPhotoOnly,
   deletePhoto,
   reorderPhotos,
   setPrimaryPhoto,

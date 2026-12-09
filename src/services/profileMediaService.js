@@ -1,16 +1,11 @@
 const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
+const Media = require('../models/Media');
 
 const MAX_PHOTOS = 6;
 const MAX_BYTES = 2_000_000;
-const PROFILES_DIR = path.resolve(__dirname, '../../uploads/profiles');
-
-const ensureDir = () => {
-  if (!fs.existsSync(PROFILES_DIR)) {
-    fs.mkdirSync(PROFILES_DIR, { recursive: true });
-  }
-};
+// Photos are shared across devices and local/prod backends share one DB,
+// so stored URLs always point at the deployed API.
+const DEFAULT_MEDIA_ORIGIN = 'https://handlesapi.vercel.app';
 
 const publicBaseUrl = () =>
   String(
@@ -19,6 +14,11 @@ const publicBaseUrl = () =>
       process.env.BACKEND_PUBLIC_URL ||
       '',
   ).replace(/\/$/, '');
+
+const mediaOrigin = () =>
+  String(process.env.MEDIA_PUBLIC_URL || DEFAULT_MEDIA_ORIGIN).replace(/\/$/, '');
+
+const isDeviceLocalUri = (value) => /^(file|content|ph|assets-library):/i.test(String(value || '').trim());
 
 const absolutize = (value) => {
   const raw = String(value || '').trim();
@@ -33,7 +33,7 @@ const absolutize = (value) => {
 const normalizePhotoList = (photos = [], primaryIndex = 0) => {
   const list = (Array.isArray(photos) ? photos : [])
     .map((item) => String(item || '').trim())
-    .filter(Boolean)
+    .filter((item) => item && !isDeviceLocalUri(item))
     .slice(0, MAX_PHOTOS);
   let primary = Number(primaryIndex) || 0;
   if (primary < 0 || primary >= list.length) primary = 0;
@@ -45,15 +45,18 @@ const normalizePhotoList = (photos = [], primaryIndex = 0) => {
   return { photos: list, primaryPhotoIndex: primary };
 };
 
-const saveProfilePhotoBuffer = (userId, buffer, ext = 'jpg') => {
-  ensureDir();
-  const safeExt = ['jpg', 'jpeg', 'png', 'webp'].includes(String(ext).toLowerCase())
-    ? String(ext).toLowerCase().replace('jpeg', 'jpg')
-    : 'jpg';
-  const fileName = `${userId}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${safeExt}`;
-  const full = path.join(PROFILES_DIR, fileName);
-  fs.writeFileSync(full, buffer);
-  return `/uploads/profiles/${fileName}`;
+const MIME_BY_EXT = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+
+const saveProfilePhotoBuffer = async (userId, buffer, ext = 'jpg') => {
+  const safeExt = String(ext).toLowerCase().replace('jpeg', 'jpg');
+  const media = await Media.create({
+    userId,
+    kind: 'profile',
+    mime: MIME_BY_EXT[safeExt] || 'image/jpeg',
+    size: buffer.length,
+    data: buffer,
+  });
+  return `${mediaOrigin()}/media/${media._id}`;
 };
 
 const decodeDataUrl = (input) => {
@@ -69,7 +72,7 @@ const decodeDataUrl = (input) => {
   return { ext: 'jpg', buffer: Buffer.from(raw.replace(/\s/g, ''), 'base64') };
 };
 
-const uploadPhotoFromPayload = (userId, payload) => {
+const uploadPhotoFromPayload = async (userId, payload) => {
   const { ext, buffer } = decodeDataUrl(payload);
   if (!buffer?.length) {
     const error = new Error('Invalid image payload');
@@ -100,6 +103,7 @@ const shareAppSchemeUrl = (token) => `handles://profile/share/${token}`;
 module.exports = {
   MAX_PHOTOS,
   MAX_BYTES,
+  isDeviceLocalUri,
   normalizePhotoList,
   uploadPhotoFromPayload,
   absolutize,
