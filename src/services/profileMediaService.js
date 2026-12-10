@@ -3,6 +3,7 @@ const Media = require('../models/Media');
 
 const MAX_PHOTOS = 6;
 const MAX_BYTES = 2_000_000;
+const MAX_VIDEO_BYTES = 22_000_000;
 // Photos are shared across devices and local/prod backends share one DB,
 // so stored URLs always point at the deployed API.
 const DEFAULT_MEDIA_ORIGIN = 'https://handlesapi.vercel.app';
@@ -72,6 +73,49 @@ const decodeDataUrl = (input) => {
   return { ext: 'jpg', buffer: Buffer.from(raw.replace(/\s/g, ''), 'base64') };
 };
 
+const decodeVideoDataUrl = (input) => {
+  const raw = String(input || '');
+  const match = raw.match(/^data:video\/([a-zA-Z0-9+.-]+);base64,(.+)$/i);
+  if (match) {
+    const ext = match[1] === 'quicktime' ? 'mov' : match[1].replace('jpeg', 'jpg');
+    return {
+      ext,
+      mime: `video/${match[1]}`,
+      buffer: Buffer.from(match[2], 'base64'),
+    };
+  }
+  return { ext: 'mp4', mime: 'video/mp4', buffer: Buffer.from(raw.replace(/\s/g, ''), 'base64') };
+};
+
+const saveProfileVideoBuffer = async (userId, buffer, ext = 'mp4', mime = 'video/mp4') => {
+  const media = await Media.create({
+    userId,
+    kind: 'profile_video',
+    mime: mime || 'video/mp4',
+    size: buffer.length,
+    data: buffer,
+  });
+  return `${mediaOrigin()}/media/${media._id}`;
+};
+
+const uploadProfileVideoFromPayload = async (userId, payload) => {
+  const { ext, buffer, mime } = decodeVideoDataUrl(payload);
+  if (!buffer?.length) {
+    const error = new Error('Invalid video payload');
+    error.statusCode = 400;
+    throw error;
+  }
+  if (buffer.length > MAX_VIDEO_BYTES) {
+    const error = new Error('Profile video must be under 22 MB');
+    error.statusCode = 400;
+    throw error;
+  }
+  const safeExt = ['mp4', 'mov', 'webm', '3gp'].includes(String(ext).toLowerCase())
+    ? String(ext).toLowerCase()
+    : 'mp4';
+  return saveProfileVideoBuffer(userId, buffer, safeExt, mime);
+};
+
 const uploadPhotoFromPayload = async (userId, payload) => {
   const { ext, buffer } = decodeDataUrl(payload);
   if (!buffer?.length) {
@@ -106,6 +150,8 @@ module.exports = {
   isDeviceLocalUri,
   normalizePhotoList,
   uploadPhotoFromPayload,
+  uploadProfileVideoFromPayload,
+  MAX_VIDEO_BYTES,
   absolutize,
   newShareToken,
   sharePublicUrl,

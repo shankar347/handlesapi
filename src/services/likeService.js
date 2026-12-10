@@ -375,6 +375,89 @@ const listReceivedLikes = async (userId) => {
   return rows;
 };
 
+/** Profiles the current user liked — matches flagged for mutual likes. */
+const listSentLikes = async (userId) => {
+  const outbound = await Like.find({ fromUser: userId })
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .lean();
+  if (!outbound.length) return [];
+
+  const toIds = outbound.map((row) => row.toUser);
+  const [profiles, inbound, matches] = await Promise.all([
+    Profile.find({ userId: { $in: toIds } })
+      .select(
+        'userId name photos city prompt bio faceVerified birthday gender occupation height education religion intention boostedUntil',
+      )
+      .lean(),
+    Like.find({ fromUser: { $in: toIds }, toUser: userId }).select('fromUser kind comment').lean(),
+    Match.find({ users: userId }).select('users pairKey conversationId').lean(),
+  ]);
+
+  const profileByUser = new Map(profiles.map((p) => [String(p.userId), p]));
+  const likedYouBy = new Map(
+    inbound.map((row) => [String(row.fromUser), row]),
+  );
+  const matchByUser = new Map();
+  matches.forEach((m) => {
+    (m.users || []).forEach((id) => {
+      if (String(id) !== String(userId)) matchByUser.set(String(id), m);
+    });
+  });
+
+  const rows = outbound
+    .map((row) => {
+      const toId = String(row.toUser);
+      const profile = profileByUser.get(toId);
+      if (!profile?.name) return null;
+      const match = matchByUser.get(toId);
+      const theirLike = likedYouBy.get(toId);
+      const isGreeting = row.kind === 'greeting';
+      const matched = Boolean(match);
+      return {
+        id: String(row._id),
+        userId: toId,
+        name: profile.name,
+        photo:
+          (Number.isFinite(row.photoIndex) && profile.photos?.[row.photoIndex]) ||
+          profile.photos?.[0] ||
+          null,
+        photos: Array.isArray(profile.photos) ? profile.photos.filter(Boolean).slice(0, 6) : [],
+        city: profile.city || '',
+        age: ageFromBirthday(profile.birthday),
+        gender: profile.gender || '',
+        occupation: profile.occupation || '',
+        height: profile.height || '',
+        education: profile.education || '',
+        religion: profile.religion || '',
+        intention: profile.intention || '',
+        bio: profile.bio || '',
+        isBoosted: Boolean(profile.boostedUntil && new Date(profile.boostedUntil) > new Date()),
+        faceVerified: Boolean(profile.faceVerified),
+        kind: isGreeting ? 'greeting' : 'like',
+        isGreeting,
+        comment: row.comment || '',
+        greetingNote: isGreeting ? row.comment || '' : '',
+        likedYouBack: Boolean(theirLike),
+        theirGreetingNote:
+          theirLike?.kind === 'greeting' ? theirLike.comment || '' : '',
+        matched,
+        conversationId: match?.conversationId ? String(match.conversationId) : null,
+        createdAt: row.createdAt,
+      };
+    })
+    .filter(Boolean);
+
+  rows.sort((a, b) => {
+    const score = (row) =>
+      (row.matched ? 200 : 0) +
+      (row.likedYouBack && !row.matched ? 80 : 0) +
+      (row.createdAt ? new Date(row.createdAt).getTime() / 1e13 : 0);
+    return score(b) - score(a);
+  });
+  return rows;
+};
+
 const assertChatAllowed = async (senderId, conversation) => {
   if (conversation.isBot) return { ok: true };
   const [sender, senderProfile] = await Promise.all([
@@ -419,4 +502,5 @@ module.exports = {
   pairKeyFor,
   openMatchConversation,
   listReceivedLikes,
+  listSentLikes,
 };

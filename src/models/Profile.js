@@ -31,6 +31,13 @@ const profileSchema = new mongoose.Schema(
     /** Ordered gallery — max 8 enforced in controllers. Index 0 is primary. */
     photos: { type: [String], default: [] },
     primaryPhotoIndex: { type: Number, default: 0, min: 0, max: 7 },
+    /** Short profile video (public URL). */
+    profileVideoUrl: { type: String, default: '' },
+    profileVideoPosterUrl: { type: String, default: '' },
+    /** Hinge-style voice prompt on profile. */
+    voicePromptUrl: { type: String, default: '' },
+    voicePromptDuration: { type: Number, default: 0, min: 0 },
+    voicePromptTitle: { type: String, default: '' },
     prompts: {
       type: [
         {

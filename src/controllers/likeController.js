@@ -1,5 +1,10 @@
 const { success, failure } = require('../utils/apiResponse');
-const { createLike, entitlementFor, listReceivedLikes } = require('../services/likeService');
+const {
+  createLike,
+  entitlementFor,
+  listReceivedLikes,
+  listSentLikes,
+} = require('../services/likeService');
 const { canSeeWhoLikedYou, FEATURE } = require('../services/entitlementService');
 
 const status = async (req, res, next) => {
@@ -44,6 +49,15 @@ const received = async (req, res, next) => {
   }
 };
 
+const sent = async (req, res, next) => {
+  try {
+    const likes = await listSentLikes(req.user._id);
+    return success(res, { message: 'Profiles you liked', data: { likes } });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 const likeProfile = async (req, res, next) => {
   try {
     const result = await createLike(req.user._id, req.body?.toUserId, {
@@ -73,4 +87,4 @@ const likeProfile = async (req, res, next) => {
   }
 };
 
-module.exports = { status, received, likeProfile };
+module.exports = { status, received, sent, likeProfile };
