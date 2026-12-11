@@ -14,11 +14,17 @@ const { resolvePlan } = require('./packageCatalogService');
 const razorpayService = require('./razorpayService');
 const { publicBaseUrl } = require('./profileMediaService');
 
+/** Razorpay fetches this URL from their servers — must be public HTTPS (not LAN/localhost). */
 const razorpayLogoUrl = () => {
-  const base =
-    publicBaseUrl() ||
-    String(process.env.MEDIA_PUBLIC_URL || 'https://handlesapi.vercel.app').replace(/\/$/, '');
-  return `${base.replace(/\/$/, '')}/uploads/branding/app-logo.png`;
+  const base = String(
+    process.env.MEDIA_PUBLIC_URL ||
+      process.env.PUBLIC_API_URL ||
+      process.env.API_PUBLIC_URL ||
+      'https://handlesapi.vercel.app',
+  ).replace(/\/$/, '');
+  const file =
+    String(process.env.RAZORPAY_LOGO_FILE || 'app-logo.png').trim() || 'app-logo.png';
+  return `${base}/uploads/branding/${file}`;
 };
 
 const markPaymentPaid = async (userId, plan, paymentMeta = {}) => {
