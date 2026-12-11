@@ -19,10 +19,15 @@ const present = (subscription) => {
     return { status: 'free', eligible: false, planId: null, planName: null };
   }
   const eligible = isEligible(subscription);
+  const expired = new Date(subscription.expiresAt).getTime() <= Date.now();
+  let status = subscription.status || 'free';
+  if (!eligible && status !== 'cancelled') {
+    status = expired ? 'expired' : status;
+  }
   return {
     planId: subscription.planId,
     planName: subscription.planName,
-    status: eligible ? subscription.status : 'expired',
+    status,
     startsAt: subscription.startsAt,
     expiresAt: subscription.expiresAt,
     eligible,

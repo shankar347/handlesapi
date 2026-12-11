@@ -303,7 +303,7 @@ const cancelSubscription = async (userId) => {
     dedupeKey: `cancelled:${subscription._id}:${subscription.cancelledAt.toISOString()}`,
     type: 'subscription_cancelled',
     title: 'Subscription cancelled',
-    body: 'Your plan stays active until the current period ends. Renew anytime to keep chatting.',
+    body: 'Your Elite plan is cancelled. Renew anytime to unlock likes and other Elite features.',
     data: { route: 'Subscription' },
   });
   return subscription;

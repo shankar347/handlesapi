@@ -170,7 +170,10 @@ const toDiscoverCard = (userId, profile, score = 0, extras = {}) => {
     bio: profile.bio || '',
     height: profile.height || '',
     education: profile.education || '',
+    occupation: profile.occupation || '',
     religion: profile.religion || '',
+    drinking: profile.drinking || '',
+    smoking: profile.smoking || '',
     interests: profile.interests || [],
     languages: profile.languages || [],
     intention: profile.intention || '',
@@ -180,6 +183,7 @@ const toDiscoverCard = (userId, profile, score = 0, extras = {}) => {
 module.exports = {
   mutualPreference,
   locationScore,
+  distanceKmFromScore,
   ageFrom,
   toDiscoverCard,
   genderBucket,

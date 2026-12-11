@@ -143,7 +143,8 @@ const daysUntil = (date, now = new Date()) => {
 
 const isEligible = (subscription, now = new Date()) => {
   if (!subscription) return false;
-  if (!['trial', 'active', 'cancelled'].includes(subscription.status)) return false;
+  // Cancelled plans lose Elite features immediately — they are not "active".
+  if (!['trial', 'active'].includes(subscription.status)) return false;
   return new Date(subscription.expiresAt).getTime() > now.getTime();
 };
 

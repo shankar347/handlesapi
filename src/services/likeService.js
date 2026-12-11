@@ -42,7 +42,12 @@ const entitlementFor = async (userId) => {
       ? {
           planId: subscription.planId,
           planName: subscription.planName,
-          status: isEligible(subscription) ? subscription.status : 'expired',
+          status:
+            subscription.status === 'cancelled'
+              ? 'cancelled'
+              : isEligible(subscription)
+                ? subscription.status
+                : 'expired',
           startsAt: subscription.startsAt,
           expiresAt: subscription.expiresAt,
           eligible,

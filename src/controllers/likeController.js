@@ -27,23 +27,35 @@ const status = async (req, res, next) => {
   }
 };
 
+const teaserLike = (like) => ({
+  id: like.id,
+  userId: like.userId,
+  name: 'Someone',
+  photo: like.photo || null,
+  photos: Array.isArray(like.photos) ? like.photos.slice(0, 2) : [],
+  blurred: true,
+});
+
 const received = async (req, res, next) => {
   try {
+    const likes = await listReceivedLikes(req.user._id);
     const access = await canSeeWhoLikedYou(req.user._id);
     if (!access.allowed) {
-      return failure(res, {
-        message: 'Upgrade to see who liked you',
-        statusCode: 402,
+      return success(res, {
+        message: 'Likes teaser',
         data: {
+          blurred: true,
+          count: likes.length,
+          likes: likes.map(teaserLike),
           code: 'SUBSCRIPTION_REQUIRED',
           feature: FEATURE.SEE_LIKES,
-          likes: [],
-          blurred: true,
         },
       });
     }
-    const likes = await listReceivedLikes(req.user._id);
-    return success(res, { message: 'Likes you', data: { likes } });
+    return success(res, {
+      message: 'Likes you',
+      data: { likes, blurred: false, count: likes.length },
+    });
   } catch (error) {
     return next(error);
   }

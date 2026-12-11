@@ -7,6 +7,7 @@ const {
   prefersGender,
   strictPrefersGender,
   locationScore,
+  distanceKmFromScore,
   ageFrom,
   toDiscoverCard,
   isPaidPlan,
@@ -106,11 +107,34 @@ const listDiscover = async (req, res, next) => {
       return success(res, { message: 'Discover loaded', data: { profiles: [] } });
     }
 
-    const ageMin = Number(req.query.ageMin) || 18;
-    const ageMax = Number(req.query.ageMax) || 99;
+    const hasQuery = (key) =>
+      req.query[key] != null && String(req.query[key]).trim() !== '';
+    const ageMin = hasQuery('ageMin') ? Number(req.query.ageMin) || 18 : 18;
+    const ageMax = hasQuery('ageMax') ? Number(req.query.ageMax) || 99 : 99;
     const genderFilter = String(req.query.gender || 'preferred');
     const intention = String(req.query.intention || 'Any');
     const cityFilter = String(req.query.city || '').trim();
+    const drinkingFilter = String(req.query.drinking || 'Any').trim();
+    const smokingFilter = String(req.query.smoking || 'Any').trim();
+    const religionFilter = String(req.query.religion || 'Any').trim();
+    const sexualityFilter = String(req.query.sexuality || 'Any').trim();
+    const educationFilter = String(req.query.education || '').trim();
+    const occupationFilter = String(req.query.occupation || '').trim();
+    const maxKm = hasQuery('distanceKm')
+      ? Math.min(500, Math.max(1, Number(req.query.distanceKm) || 200))
+      : null;
+    const languageFilter = []
+      .concat(req.query.languages || [])
+      .flatMap((row) => String(row || '').split(','))
+      .map((row) => row.trim())
+      .filter(Boolean);
+
+    const isAny = (value) => {
+      const t = String(value || '').trim().toLowerCase();
+      return !t || t === 'any' || t === 'preferred' || t === 'everyone';
+    };
+    const samePref = (want, have) =>
+      String(want || '').trim().toLowerCase() === String(have || '').trim().toLowerCase();
 
     const alreadyLiked = await Like.find({ fromUser: req.user._id }).select('toUser').lean();
     const likedIds = new Set(alreadyLiked.map((row) => String(row.toUser)));
@@ -155,9 +179,8 @@ const listDiscover = async (req, res, next) => {
       if (narrowsGender && !strictPrefersGender([genderFilter], profile.gender)) return false;
       if (requireMutual && !prefersGender(profile.interestedIn, me.gender)) return false;
 
-      // The age range always applies (old builds send ageDealbreaker=false by default).
       const age = ageFrom(profile.birthday);
-      if (age == null || age < ageMin || age > ageMax) {
+      if (age != null && (age < ageMin || age > ageMax)) {
         return false;
       }
 
@@ -171,6 +194,32 @@ const listDiscover = async (req, res, next) => {
         if (String(profile.city || '').toLowerCase() !== cityFilter.toLowerCase()) {
           return false;
         }
+      }
+
+      if (maxKm != null) {
+        const dist = distanceKmFromScore(locationScore(me, profile));
+        if (dist > maxKm) return false;
+      }
+
+      if (!isAny(drinkingFilter) && !samePref(drinkingFilter, profile.drinking)) return false;
+      if (!isAny(smokingFilter) && !samePref(smokingFilter, profile.smoking)) return false;
+      if (!isAny(religionFilter) && !samePref(religionFilter, profile.religion)) return false;
+      if (!isAny(sexualityFilter) && !samePref(sexualityFilter, profile.sexuality)) return false;
+
+      if (educationFilter) {
+        if (!String(profile.education || '').toLowerCase().includes(educationFilter.toLowerCase())) {
+          return false;
+        }
+      }
+      if (occupationFilter) {
+        if (!String(profile.occupation || '').toLowerCase().includes(occupationFilter.toLowerCase())) {
+          return false;
+        }
+      }
+      if (languageFilter.length) {
+        const theirs = (profile.languages || []).map((row) => String(row).toLowerCase());
+        const hit = languageFilter.some((lang) => theirs.includes(lang.toLowerCase()));
+        if (!hit) return false;
       }
       return true;
     };
@@ -235,6 +284,11 @@ const listDiscover = async (req, res, next) => {
               gender: genderFilter,
               intention,
               city: cityFilter || null,
+              distanceKm: maxKm,
+              drinking: drinkingFilter,
+              smoking: smokingFilter,
+              religion: religionFilter,
+              sexuality: sexualityFilter,
             },
           },
         },

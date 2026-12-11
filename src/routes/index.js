@@ -11,6 +11,7 @@ const subscriptionRoutes = require('./subscriptionRoutes');
 const adminRoutes = require('./adminRoutes');
 const settingsRoutes = require('./settingsRoutes');
 const razorpayRoutes = require('./razorpayRoutes');
+const catalogRoutes = require('./catalogRoutes');
 const { requireAuth, requireEmailVerified } = require('../middleware/auth');
 const {
   createOrder: createRazorpayOrder,
@@ -20,6 +21,7 @@ const {
 const router = express.Router();
 
 router.use('/health', healthRoutes);
+router.use('/catalog', catalogRoutes);
 router.use('/auth', authRoutes);
 router.use('/profile', profileRoutes);
 router.use('/settings', settingsRoutes);
