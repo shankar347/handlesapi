@@ -24,25 +24,45 @@ const getClient = () => {
   return new Razorpay({ key_id: keyId, key_secret: keySecret });
 };
 
-const createOrder = async ({ amountInr, receipt, notes = {} }) => {
+const createOrder = async ({
+  amountInr,
+  amountPaise: amountPaiseInput,
+  currency = 'INR',
+  receipt,
+  notes = {},
+}) => {
   const client = getClient();
-  const amountPaise = Math.round(Number(amountInr) * 100);
+  const amountPaise =
+    amountPaiseInput != null
+      ? Math.round(Number(amountPaiseInput))
+      : Math.round(Number(amountInr) * 100);
   if (!Number.isFinite(amountPaise) || amountPaise < 100) {
     const error = new Error('Invalid payment amount');
     error.statusCode = 400;
     throw error;
   }
-  const order = await client.orders.create({
-    amount: amountPaise,
-    currency: 'INR',
-    receipt: String(receipt).slice(0, 40),
-    notes,
-  });
+  let order;
+  try {
+    order = await client.orders.create({
+      amount: amountPaise,
+      currency: String(currency || 'INR').toUpperCase(),
+      receipt: String(receipt).slice(0, 40),
+      notes,
+    });
+  } catch (err) {
+    const error = new Error(
+      err?.error?.description || err?.message || 'Razorpay order creation failed',
+    );
+    error.statusCode = Number(err?.statusCode) === 401 ? 401 : 500;
+    throw error;
+  }
   return {
     orderId: order.id,
+    order_id: order.id,
     amount: order.amount,
     currency: order.currency,
     keyId: getKeys().keyId,
+    key_id: getKeys().keyId,
     receipt: order.receipt,
   };
 };

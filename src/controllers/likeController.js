@@ -80,7 +80,10 @@ const likeProfile = async (req, res, next) => {
       return failure(res, {
         message: error.message,
         statusCode: error.statusCode,
-        data: { code: error.code || null },
+        data: {
+          code: error.code || null,
+          feature: error.feature || null,
+        },
       });
     }
     return next(error);

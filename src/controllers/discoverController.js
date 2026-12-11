@@ -15,6 +15,8 @@ const {
 } = require('../services/matchPreferences');
 const { currentSubscription, isEligible } = require('../services/platformService');
 const { PLANS } = require('../services/planSeedCatalog');
+const { absolutize, rewriteMediaUrlForClient } = require('../services/profileMediaService');
+const { absolutizeAudioUrl } = require('../services/chatAudioService');
 
 const badgeExtrasForUsers = async (userIds) => {
   const ids = (userIds || []).filter(Boolean);
@@ -353,6 +355,24 @@ const getDiscoverProfile = async (req, res, next) => {
           age: ageFrom(profile.birthday) || '',
           faceVerified: Boolean(profile.faceVerified),
           photos: Array.isArray(profile.photos) ? profile.photos.filter(Boolean).slice(0, 6) : [],
+          profileVideoUrl:
+            rewriteMediaUrlForClient(profile.profileVideoUrl) || profile.profileVideoUrl || '',
+          profileVideoPosterUrl:
+            absolutize(profile.profileVideoPosterUrl) ||
+            profile.profileVideoPosterUrl ||
+            profile.photos?.[0] ||
+            '',
+          videoUrl:
+            rewriteMediaUrlForClient(profile.profileVideoUrl) || profile.profileVideoUrl || '',
+          videoPoster:
+            absolutize(profile.profileVideoPosterUrl) ||
+            profile.profileVideoPosterUrl ||
+            profile.photos?.[0] ||
+            '',
+          voicePromptUrl:
+            absolutizeAudioUrl(profile.voicePromptUrl) || profile.voicePromptUrl || '',
+          voicePromptDuration: Number(profile.voicePromptDuration) || 0,
+          voicePromptTitle: 'Hear my voice',
           boostedUntil: profile.boostedUntil || null,
           likedByMe: Boolean(liked),
           likedMe: Boolean(likedYou),

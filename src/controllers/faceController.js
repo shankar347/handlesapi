@@ -3,6 +3,7 @@ const path = require('path');
 const Profile = require('../models/Profile');
 const FaceAttempt = require('../models/FaceAttempt');
 const { analyzeFace } = require('../services/faceDetect');
+const { uploadFacePhotoBuffer } = require('../services/profileMediaService');
 const { notifyOnce } = require('../services/notificationService');
 const { getSettings } = require('../services/platformService');
 const { success, failure } = require('../utils/apiResponse');
@@ -136,7 +137,10 @@ const verifyFace = async (req, res, next) => {
 
     let facePhotoUrl = '';
     try {
-      facePhotoUrl = saveFacePhoto(req.user._id, buffer);
+      facePhotoUrl = (await uploadFacePhotoBuffer(req.user._id, buffer)) || '';
+      if (!facePhotoUrl) {
+        facePhotoUrl = saveFacePhoto(req.user._id, buffer);
+      }
     } catch (saveError) {
       // eslint-disable-next-line no-console
       console.warn('Face photo save failed', saveError?.message);

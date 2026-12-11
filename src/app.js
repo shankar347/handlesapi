@@ -104,7 +104,35 @@ app.get('/media/:id', async (req, res, next) => {
     const media = await Media.findById(req.params.id).select('mime data').lean();
     if (!media?.data) return res.status(404).end();
     const body = Buffer.isBuffer(media.data) ? media.data : Buffer.from(media.data.buffer || media.data);
-    res.set('Content-Type', media.mime || 'image/jpeg');
+    const mime = media.mime || 'application/octet-stream';
+    const size = body.length;
+
+    const rangeHeader = String(req.headers.range || '');
+    if (rangeHeader) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
+      if (match) {
+        let start = match[1] !== '' ? parseInt(match[1], 10) : 0;
+        let end = match[2] !== '' ? parseInt(match[2], 10) : size - 1;
+        if (!Number.isFinite(start) || start < 0) start = 0;
+        if (!Number.isFinite(end) || end >= size) end = size - 1;
+        if (start > end || start >= size) {
+          res.status(416).set('Content-Range', `bytes */${size}`);
+          return res.end();
+        }
+        const chunk = body.subarray(start, end + 1);
+        res.status(206);
+        res.set('Content-Range', `bytes ${start}-${end}/${size}`);
+        res.set('Accept-Ranges', 'bytes');
+        res.set('Content-Length', String(chunk.length));
+        res.set('Content-Type', mime);
+        res.set('Cache-Control', 'public, max-age=31536000, immutable');
+        return res.send(chunk);
+      }
+    }
+
+    res.set('Accept-Ranges', 'bytes');
+    res.set('Content-Length', String(size));
+    res.set('Content-Type', mime);
     res.set('Cache-Control', 'public, max-age=31536000, immutable');
     return res.send(body);
   } catch (error) {

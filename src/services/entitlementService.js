@@ -9,6 +9,7 @@ const { resolvePlan } = require('./packageCatalogService');
 const FEATURE = {
   SEE_LIKES: 'see_likes',
   UNLIMITED_LIKES: 'unlimited_likes',
+  GREETINGS: 'greetings',
   ADVANCED_FILTERS: 'advanced_filters',
   UNDO: 'undo',
   INCOGNITO: 'incognito',
@@ -84,6 +85,7 @@ const hasFeature = async (userId, featureKey) => {
   const paidDefaults = new Set([
     FEATURE.SEE_LIKES,
     FEATURE.UNLIMITED_LIKES,
+    FEATURE.GREETINGS,
     FEATURE.ADVANCED_FILTERS,
     FEATURE.BOOST,
     FEATURE.UNDO,
@@ -97,9 +99,12 @@ const hasFeature = async (userId, featureKey) => {
 
 const canSeeWhoLikedYou = (userId) => hasFeature(userId, FEATURE.SEE_LIKES);
 
+const canSendGreetings = (userId) => hasFeature(userId, FEATURE.GREETINGS);
+
 module.exports = {
   FEATURE,
   hasFeature,
   canSeeWhoLikedYou,
+  canSendGreetings,
   paidEligible,
 };

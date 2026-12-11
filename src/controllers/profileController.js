@@ -6,13 +6,19 @@ const {
   isDeviceLocalUri,
   normalizePhotoList,
   uploadPhotoFromPayload,
+  uploadProfileVideoFromPayload,
   absolutize,
+  rewriteMediaUrlForClient,
   newShareToken,
   sharePublicUrl,
   shareAppSchemeUrl,
 } = require('../services/profileMediaService');
 const { currentSubscription, isEligible } = require('../services/platformService');
 const { isPaidPlan, planLabel } = require('../services/matchPreferences');
+const {
+  uploadVoiceFromPayload,
+  absolutizeAudioUrl,
+} = require('../services/chatAudioService');
 
 const PROFILE_FIELDS = [
   'name',
@@ -37,6 +43,7 @@ const PROFILE_FIELDS = [
   'photos',
   'primaryPhotoIndex',
   'prompts',
+  'voicePromptTitle',
 ];
 
 const ageFromBirthday = (birthday) => {
@@ -52,11 +59,24 @@ const presentProfile = (profile, extras = {}) => {
     Math.max(0, Number(profile.primaryPhotoIndex) || 0),
     Math.max(0, photos.length - 1),
   );
+  const videoUrl =
+    rewriteMediaUrlForClient(profile.profileVideoUrl) || profile.profileVideoUrl || '';
+  const videoPoster =
+    absolutize(profile.profileVideoPosterUrl) || profile.profileVideoPosterUrl || photos[0] || '';
+  const voiceUrl = absolutizeAudioUrl(profile.voicePromptUrl) || profile.voicePromptUrl || '';
+
   return {
     ...profile,
     photos,
     primaryPhotoIndex: primary,
     primaryPhoto: photos[primary] || photos[0] || '',
+    profileVideoUrl: videoUrl,
+    profileVideoPosterUrl: videoPoster,
+    videoUrl,
+    videoPoster,
+    voicePromptUrl: voiceUrl,
+    voicePromptDuration: Number(profile.voicePromptDuration) || 0,
+    voicePromptTitle: 'Hear my voice',
     age: ageFromBirthday(profile.birthday),
     ...extras,
   };
@@ -505,6 +525,115 @@ ${photo ? `<img src="${photo}" alt="${name}"/>` : '<div style="height:220px;back
   }
 };
 
+const uploadProfileVideo = async (req, res, next) => {
+  try {
+    const payload = req.body?.videoBase64 || req.body?.video;
+    if (!payload) {
+      return failure(res, { message: 'Provide videoBase64', statusCode: 400 });
+    }
+    let profile = await Profile.findOne({ userId: req.user._id });
+    if (!profile) {
+      return failure(res, { message: 'Profile not found', statusCode: 404 });
+    }
+    const uploaded = await uploadProfileVideoFromPayload(req.user._id, payload);
+    const url = uploaded?.url || '';
+    let poster =
+      uploaded?.posterUrl || profile.profileVideoPosterUrl || profile.photos?.[0] || '';
+    if (req.body?.posterBase64) {
+      poster = await uploadPhotoFromPayload(req.user._id, req.body.posterBase64);
+    }
+    profile.profileVideoUrl = url;
+    profile.profileVideoPosterUrl = poster;
+    await profile.save();
+    return success(res, {
+      message: 'Profile video saved',
+      statusCode: 201,
+      data: { profile: presentProfile(profile.toObject()) },
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return failure(res, { message: error.message, statusCode: error.statusCode });
+    }
+    return next(error);
+  }
+};
+
+const deleteProfileVideo = async (req, res, next) => {
+  try {
+    const profile = await Profile.findOne({ userId: req.user._id });
+    if (!profile) {
+      return failure(res, { message: 'Profile not found', statusCode: 404 });
+    }
+    profile.profileVideoUrl = '';
+    profile.profileVideoPosterUrl = '';
+    await profile.save();
+    return success(res, {
+      message: 'Profile video removed',
+      data: { profile: presentProfile(profile.toObject()) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const uploadProfileVoice = async (req, res, next) => {
+  try {
+    const audioPayload = req.body?.audioBase64 || req.body?.audio;
+    if (!audioPayload) {
+      return failure(res, { message: 'Provide audioBase64', statusCode: 400 });
+    }
+    let profile = await Profile.findOne({ userId: req.user._id });
+    if (!profile) {
+      return failure(res, { message: 'Profile not found', statusCode: 404 });
+    }
+    const duration = Number(req.body?.audioDuration ?? req.body?.duration);
+    const saved = uploadVoiceFromPayload(req.user._id, audioPayload, {
+      duration,
+      format: req.body?.audioFormat || req.body?.format || 'm4a',
+    });
+    profile.voicePromptUrl = absolutizeAudioUrl(saved.audioUrl);
+    profile.voicePromptDuration = duration;
+    if (req.body?.title) {
+      profile.voicePromptTitle = String(req.body.title).trim().slice(0, 120);
+    } else if (!profile.voicePromptTitle) {
+      profile.voicePromptTitle = 'Hear my voice';
+    }
+    await profile.save();
+    return success(res, {
+      message: 'Voice prompt saved',
+      statusCode: 201,
+      data: { profile: presentProfile(profile.toObject()) },
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return failure(res, {
+        message: error.message,
+        statusCode: error.statusCode,
+        data: { code: error.code || null },
+      });
+    }
+    return next(error);
+  }
+};
+
+const deleteProfileVoice = async (req, res, next) => {
+  try {
+    const profile = await Profile.findOne({ userId: req.user._id });
+    if (!profile) {
+      return failure(res, { message: 'Profile not found', statusCode: 404 });
+    }
+    profile.voicePromptUrl = '';
+    profile.voicePromptDuration = 0;
+    await profile.save();
+    return success(res, {
+      message: 'Voice prompt removed',
+      data: { profile: presentProfile(profile.toObject()) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   getMyProfile,
   updateMyProfile,
@@ -513,6 +642,10 @@ module.exports = {
   deletePhoto,
   reorderPhotos,
   setPrimaryPhoto,
+  uploadProfileVideo,
+  deleteProfileVideo,
+  uploadProfileVoice,
+  deleteProfileVoice,
   createOrGetShareLink,
   patchShareStatus,
   getSharedProfile,

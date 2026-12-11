@@ -7,6 +7,10 @@ const {
   deletePhoto,
   reorderPhotos,
   setPrimaryPhoto,
+  uploadProfileVideo,
+  deleteProfileVideo,
+  uploadProfileVoice,
+  deleteProfileVoice,
   createOrGetShareLink,
   patchShareStatus,
   getSharedProfile,
@@ -22,6 +26,10 @@ router.post('/photos/upload', requireAuth, uploadPhotoOnly);
 router.delete('/photos/:photoId', requireAuth, deletePhoto);
 router.patch('/photos/reorder', requireAuth, reorderPhotos);
 router.patch('/photos/:photoId/primary', requireAuth, setPrimaryPhoto);
+router.post('/video', requireAuth, uploadProfileVideo);
+router.delete('/video', requireAuth, deleteProfileVideo);
+router.post('/voice-prompt', requireAuth, uploadProfileVoice);
+router.delete('/voice-prompt', requireAuth, deleteProfileVoice);
 router.post('/share', requireAuth, createOrGetShareLink);
 router.patch('/share/status', requireAuth, patchShareStatus);
 router.get('/share/:token', getSharedProfile);

@@ -12,6 +12,14 @@ const {
 } = require('./platformService');
 const { resolvePlan } = require('./packageCatalogService');
 const razorpayService = require('./razorpayService');
+const { publicBaseUrl } = require('./profileMediaService');
+
+const razorpayLogoUrl = () => {
+  const base =
+    publicBaseUrl() ||
+    String(process.env.MEDIA_PUBLIC_URL || 'https://handlesapi.vercel.app').replace(/\/$/, '');
+  return `${base.replace(/\/$/, '')}/uploads/branding/app-logo.png`;
+};
 
 const markPaymentPaid = async (userId, plan, paymentMeta = {}) => {
   let payment = null;
@@ -210,6 +218,7 @@ const createRazorpayOrder = async (userId, planId) => {
       planId: plan.id,
       planName: plan.name,
       amountInr: plan.price,
+      logoUrl: razorpayLogoUrl(),
     },
   };
 };

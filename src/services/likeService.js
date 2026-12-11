@@ -9,6 +9,7 @@ const {
   currentSubscription,
   isEligible,
 } = require('./platformService');
+const { canSendGreetings } = require('./entitlementService');
 
 const pairKeyFor = (a, b) => [String(a), String(b)].sort().join(':');
 
@@ -26,6 +27,7 @@ const entitlementFor = async (userId) => {
   const limit = quota.limit;
   const remaining = Math.max(0, limit - used);
   const fullyVerified = Boolean(profile?.faceVerified) && Boolean(account?.emailVerified);
+  const greetAccess = await canSendGreetings(userId);
   return {
     faceVerified: Boolean(profile?.faceVerified),
     faceSkipped: Boolean(profile?.faceSkipped),
@@ -35,6 +37,7 @@ const entitlementFor = async (userId) => {
     used,
     remaining,
     canLike: fullyVerified && (used < limit || eligible),
+    canGreet: Boolean(greetAccess.allowed) && fullyVerified,
     subscription: subscription
       ? {
           planId: subscription.planId,
@@ -102,6 +105,17 @@ const createLike = async (fromUserId, toUserId, extras = {}) => {
     error.statusCode = 403;
     error.code = 'FACE_REQUIRED';
     throw error;
+  }
+
+  if (kind === 'greeting') {
+    const greetAccess = await canSendGreetings(fromUserId);
+    if (!greetAccess.allowed) {
+      const error = new Error('Upgrade to send greetings on profiles you like.');
+      error.statusCode = 402;
+      error.code = 'SUBSCRIPTION_REQUIRED';
+      error.feature = 'greetings';
+      throw error;
+    }
   }
 
   const subscription = await currentSubscription(fromUserId);
@@ -349,11 +363,15 @@ const listReceivedLikes = async (userId) => {
         isGreeting,
         isTop,
         isPopular: isTop,
-        comment:
-          row.comment ||
-          (isGreeting
-            ? 'Sent you a greeting'
-            : profile.prompt || profile.bio || 'Liked your profile'),
+        greetingNote: isGreeting
+          ? String(row.comment || '').trim() || 'Sent you a greeting'
+          : '',
+        likedMessage: !isGreeting
+          ? profile.prompt || profile.bio || 'Liked your profile'
+          : '',
+        comment: isGreeting
+          ? String(row.comment || '').trim() || 'Sent you a greeting'
+          : profile.prompt || profile.bio || 'Liked your profile',
         likedPrompt: profile.prompt || '',
         likedBack: likedBack.has(fromId),
         matched: Boolean(match),

@@ -1,11 +1,17 @@
 const crypto = require('crypto');
 const Media = require('../models/Media');
+const {
+  isCloudinaryEnabled,
+  isCloudinaryUrl,
+  normalizeCloudinaryAssetUrl,
+  buildVideoDeliveryUrl,
+  uploadBuffer,
+  videoPosterUrl,
+} = require('./cloudinaryService');
 
 const MAX_PHOTOS = 6;
 const MAX_BYTES = 2_000_000;
 const MAX_VIDEO_BYTES = 22_000_000;
-// Photos are shared across devices and local/prod backends share one DB,
-// so stored URLs always point at the deployed API.
 const DEFAULT_MEDIA_ORIGIN = 'https://handlesapi.vercel.app';
 
 const publicBaseUrl = () =>
@@ -16,8 +22,32 @@ const publicBaseUrl = () =>
       '',
   ).replace(/\/$/, '');
 
-const mediaOrigin = () =>
-  String(process.env.MEDIA_PUBLIC_URL || DEFAULT_MEDIA_ORIGIN).replace(/\/$/, '');
+const mediaOrigin = () => {
+  const fromEnv = String(process.env.MEDIA_PUBLIC_URL || '').replace(/\/$/, '');
+  if (fromEnv) return fromEnv;
+  const base = publicBaseUrl();
+  if (base) return base;
+  if (process.env.NODE_ENV !== 'production' || process.env.VERCEL !== '1') {
+    const port = process.env.PORT || 4000;
+    return `http://127.0.0.1:${port}`;
+  }
+  return DEFAULT_MEDIA_ORIGIN;
+};
+
+const MEDIA_ID_PATH = /\/media\/[a-f0-9]{24}$/i;
+
+/** Legacy Mongo /media URLs + Cloudinary pass-through. */
+const rewriteMediaUrlForClient = (value) => {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  if (isCloudinaryUrl(raw)) return normalizeCloudinaryAssetUrl(raw);
+  if (!MEDIA_ID_PATH.test(raw.split('?')[0])) {
+    return absolutize(raw);
+  }
+  const path = raw.replace(/^https?:\/\/[^/]+/i, '');
+  const origin = mediaOrigin();
+  return origin ? `${origin}${path}` : path;
+};
 
 const isDeviceLocalUri = (value) => /^(file|content|ph|assets-library):/i.test(String(value || '').trim());
 
@@ -48,7 +78,19 @@ const normalizePhotoList = (photos = [], primaryIndex = 0) => {
 
 const MIME_BY_EXT = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 
+const userFolder = (userId, segment) => `handles/users/${userId}/${segment}`;
+
 const saveProfilePhotoBuffer = async (userId, buffer, ext = 'jpg') => {
+  if (isCloudinaryEnabled()) {
+    const safeExt = String(ext).toLowerCase().replace('jpeg', 'jpg');
+    const result = await uploadBuffer(buffer, {
+      folder: userFolder(userId, 'photos'),
+      resource_type: 'image',
+      public_id: `photo-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+    });
+    return result.secure_url;
+  }
+
   const safeExt = String(ext).toLowerCase().replace('jpeg', 'jpg');
   const media = await Media.create({
     userId,
@@ -69,7 +111,6 @@ const decodeDataUrl = (input) => {
       buffer: Buffer.from(match[2], 'base64'),
     };
   }
-  // Plain base64
   return { ext: 'jpg', buffer: Buffer.from(raw.replace(/\s/g, ''), 'base64') };
 };
 
@@ -88,6 +129,22 @@ const decodeVideoDataUrl = (input) => {
 };
 
 const saveProfileVideoBuffer = async (userId, buffer, ext = 'mp4', mime = 'video/mp4') => {
+  if (isCloudinaryEnabled()) {
+    const safeExt = ['mp4', 'mov', 'webm', '3gp'].includes(String(ext).toLowerCase())
+      ? String(ext).toLowerCase()
+      : 'mp4';
+    const result = await uploadBuffer(buffer, {
+      folder: userFolder(userId, 'videos'),
+      resource_type: 'video',
+      public_id: `video-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+    });
+    const url = buildVideoDeliveryUrl(result);
+    return {
+      url: normalizeCloudinaryAssetUrl(url),
+      posterUrl: videoPosterUrl(result.public_id),
+    };
+  }
+
   const media = await Media.create({
     userId,
     kind: 'profile_video',
@@ -95,7 +152,10 @@ const saveProfileVideoBuffer = async (userId, buffer, ext = 'mp4', mime = 'video
     size: buffer.length,
     data: buffer,
   });
-  return `${mediaOrigin()}/media/${media._id}`;
+  return {
+    url: `${mediaOrigin()}/media/${media._id}`,
+    posterUrl: '',
+  };
 };
 
 const uploadProfileVideoFromPayload = async (userId, payload) => {
@@ -131,6 +191,20 @@ const uploadPhotoFromPayload = async (userId, payload) => {
   return saveProfilePhotoBuffer(userId, buffer, ext);
 };
 
+/** Face verification audit photo (optional). */
+const uploadFacePhotoBuffer = async (userId, buffer) => {
+  if (!buffer?.length) return '';
+  if (isCloudinaryEnabled()) {
+    const result = await uploadBuffer(buffer, {
+      folder: userFolder(userId, 'face'),
+      resource_type: 'image',
+      public_id: `face-${Date.now()}`,
+    });
+    return result.secure_url;
+  }
+  return '';
+};
+
 const newShareToken = () => crypto.randomBytes(16).toString('hex');
 
 const sharePublicUrl = (token) => {
@@ -151,8 +225,11 @@ module.exports = {
   normalizePhotoList,
   uploadPhotoFromPayload,
   uploadProfileVideoFromPayload,
+  uploadFacePhotoBuffer,
   MAX_VIDEO_BYTES,
   absolutize,
+  rewriteMediaUrlForClient,
+  isCloudinaryUrl,
   newShareToken,
   sharePublicUrl,
   shareAppSchemeUrl,

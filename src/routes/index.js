@@ -10,6 +10,12 @@ const faceRoutes = require('./faceRoutes');
 const subscriptionRoutes = require('./subscriptionRoutes');
 const adminRoutes = require('./adminRoutes');
 const settingsRoutes = require('./settingsRoutes');
+const razorpayRoutes = require('./razorpayRoutes');
+const { requireAuth, requireEmailVerified } = require('../middleware/auth');
+const {
+  createOrder: createRazorpayOrder,
+  verifyPayment: verifyRazorpayPayment,
+} = require('../controllers/razorpayController');
 
 const router = express.Router();
 
@@ -23,6 +29,9 @@ router.use('/discover', discoverRoutes);
 router.use('/likes', likeRoutes);
 router.use('/face', faceRoutes);
 router.use('/subscriptions', subscriptionRoutes);
+router.use('/payments', razorpayRoutes);
+router.post('/create-order', requireAuth, requireEmailVerified, createRazorpayOrder);
+router.post('/verify-payment', requireAuth, requireEmailVerified, verifyRazorpayPayment);
 router.use('/admin', adminRoutes);
 
 module.exports = router;
