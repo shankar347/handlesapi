@@ -81,6 +81,12 @@ const getSettings = async () => {
     freeLikeLimitWoman: Math.max(1, Number(doc?.freeLikeLimitWoman) || DEFAULT_FREE_LIKES.woman),
     freeLikeLimitMan: Math.max(1, Number(doc?.freeLikeLimitMan) || DEFAULT_FREE_LIKES.man),
     trialDays: Math.max(1, Number(doc?.trialDays) || 7),
+    eliteEyebrow: String(doc?.eliteEyebrow || 'Handles Premium'),
+    eliteTitle: String(doc?.eliteTitle || 'Connect with more meaningful matches'),
+    eliteSubtitle: String(
+      doc?.eliteSubtitle ||
+        'Choose Plus, Premium, or Ultra — then pick weekly, monthly, or yearly billing. Prices and benefits come from your live catalog.',
+    ),
   };
 };
 
@@ -131,6 +137,9 @@ const updateSettings = async (patch) => {
     }
     next.trialDays = Math.floor(days);
   }
+  if (patch.eliteEyebrow != null) next.eliteEyebrow = String(patch.eliteEyebrow).trim().slice(0, 80);
+  if (patch.eliteTitle != null) next.eliteTitle = String(patch.eliteTitle).trim().slice(0, 160);
+  if (patch.eliteSubtitle != null) next.eliteSubtitle = String(patch.eliteSubtitle).trim().slice(0, 400);
   await AppSetting.updateOne({ key: SETTINGS_KEY }, { $set: next });
   return getSettings();
 };

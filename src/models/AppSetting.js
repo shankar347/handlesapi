@@ -7,6 +7,13 @@ const appSettingSchema = new mongoose.Schema(
     freeLikeLimitWoman: { type: Number, default: 50 },
     freeLikeLimitMan: { type: Number, default: 10 },
     trialDays: { type: Number, default: 7 },
+    eliteEyebrow: { type: String, default: 'Handles Premium' },
+    eliteTitle: { type: String, default: 'Connect with more meaningful matches' },
+    eliteSubtitle: {
+      type: String,
+      default:
+        'Choose Plus, Premium, or Ultra — then pick weekly, monthly, or yearly billing. Prices and benefits come from your live catalog.',
+    },
   },
   { timestamps: true },
 );

@@ -15,7 +15,7 @@ const {
   daysUntil,
 } = require('../services/platformService');
 const { BOT_EMAIL } = require('../services/botService');
-const { sendToAll } = require('../services/pushService');
+const { sendToAll, getFirebaseStatus } = require('../services/pushService');
 const AppNotification = require('../models/AppNotification');
 const { emitToUser } = require('../services/ioHub');
 
@@ -119,6 +119,7 @@ const summary = async (req, res, next) => {
       message: 'Admin summary',
       data: {
         settings,
+        push: getFirebaseStatus(),
         onboarding: {
           registered: users.length,
           onboardingComplete,

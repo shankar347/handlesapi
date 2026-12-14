@@ -443,12 +443,16 @@ const getPackageAdmin = async (id) => {
 
 const listPackagesMobile = async () => {
   await ensureSeeded();
-  const packages = await SubscriptionPackage.find({
-    deletedAt: null,
-    status: 'active',
-  })
-    .sort({ displayOrder: 1, createdAt: 1 })
-    .lean();
+  const AppSetting = require('../models/AppSetting');
+  const [packages, settings] = await Promise.all([
+    SubscriptionPackage.find({
+      deletedAt: null,
+      status: 'active',
+    })
+      .sort({ displayOrder: 1, createdAt: 1 })
+      .lean(),
+    AppSetting.findOne({ key: 'platform' }).lean(),
+  ]);
   const memberships = packages
     .filter((pkg) => pkg.kind === 'subscription')
     .map(presentMobilePackage)
@@ -461,6 +465,13 @@ const listPackagesMobile = async () => {
     packages: memberships,
     boosts,
     plans: presentLegacyPlans(packages),
+    page: {
+      eyebrow: settings?.eliteEyebrow || 'Handles Premium',
+      title: settings?.eliteTitle || 'Connect with more meaningful matches',
+      subtitle:
+        settings?.eliteSubtitle ||
+        'Choose Plus, Premium, or Ultra — then pick weekly, monthly, or yearly billing. Prices and benefits come from your live catalog.',
+    },
   };
 };
 

@@ -5,6 +5,15 @@ const DeviceToken = require('../models/DeviceToken');
 let firebaseApp = null;
 const CHANNEL_ID = 'handles_branded';
 
+const backendRoot = path.resolve(__dirname, '../..');
+
+const parseServiceAccountJson = (raw) => {
+  if (!raw) return null;
+  const text = String(raw).trim();
+  if (!text) return null;
+  return JSON.parse(text);
+};
+
 const loadServiceAccount = () => {
   const {
     FIREBASE_PROJECT_ID,
@@ -16,16 +25,31 @@ const loadServiceAccount = () => {
   } = process.env;
 
   if (FIREBASE_SERVICE_ACCOUNT_JSON) {
-    return JSON.parse(FIREBASE_SERVICE_ACCOUNT_JSON);
+    try {
+      return parseServiceAccountJson(FIREBASE_SERVICE_ACCOUNT_JSON);
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.warn('Push: FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON —', error.message);
+      return null;
+    }
   }
 
-  const filePath =
-    FIREBASE_SERVICE_ACCOUNT_PATH ||
-    GOOGLE_APPLICATION_CREDENTIALS ||
-    path.resolve(__dirname, '../../firebase-service-account.json');
+  const pathCandidates = [
+    FIREBASE_SERVICE_ACCOUNT_PATH,
+    GOOGLE_APPLICATION_CREDENTIALS,
+    path.join(backendRoot, 'firebase-service-account.json'),
+    path.resolve(process.cwd(), 'firebase-service-account.json'),
+    path.resolve(process.cwd(), 'backend/firebase-service-account.json'),
+  ]
+    .filter(Boolean)
+    .map((filePath) =>
+      path.isAbsolute(filePath) ? filePath : path.resolve(process.cwd(), filePath),
+    );
 
-  if (fs.existsSync(filePath)) {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  for (const filePath of pathCandidates) {
+    if (fs.existsSync(filePath)) {
+      return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    }
   }
 
   if (FIREBASE_PROJECT_ID && FIREBASE_CLIENT_EMAIL && FIREBASE_PRIVATE_KEY) {
@@ -37,6 +61,23 @@ const loadServiceAccount = () => {
   }
 
   return null;
+};
+
+const getFirebaseStatus = () => {
+  try {
+    const ready = Boolean(initFirebase());
+    return {
+      configured: ready,
+      hint: ready
+        ? ''
+        : 'Firebase Admin is missing on this server. Add FIREBASE_SERVICE_ACCOUNT_JSON (full service-account JSON) or FIREBASE_PROJECT_ID + FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY, then restart the API.',
+    };
+  } catch (error) {
+    return {
+      configured: false,
+      hint: `Firebase init failed: ${error.message}`,
+    };
+  }
 };
 
 const initFirebase = () => {
@@ -258,9 +299,16 @@ const sendToAll = async ({ title, body, data = {}, imageUrl = '' }) => {
 
   const app = initFirebase();
   if (!app) {
+    const status = getFirebaseStatus();
     // eslint-disable-next-line no-console
     console.log(`[push:broadcast:dry-run] devices=${rows.length} title="${title}"`);
-    return { sent: 0, dryRun: true, devices: rows.length };
+    return {
+      sent: 0,
+      dryRun: true,
+      devices: rows.length,
+      reason: 'firebase_not_configured',
+      hint: status.hint,
+    };
   }
 
   // eslint-disable-next-line global-require
@@ -321,6 +369,7 @@ const sendToAll = async ({ title, body, data = {}, imageUrl = '' }) => {
 
 module.exports = {
   initFirebase,
+  getFirebaseStatus,
   sendToUser,
   sendToAll,
   notifyNewMessage,
