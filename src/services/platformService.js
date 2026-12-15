@@ -32,13 +32,13 @@ const ensurePlatform = async () => {
       await AppSetting.findOneAndUpdate(
         { key: SETTINGS_KEY },
         {
-          $set: {
+          $setOnInsert: {
+            key: SETTINGS_KEY,
             freeLikeLimit: 5,
             freeLikeLimitWoman: 5,
             freeLikeLimitMan: 5,
-          },
-          $setOnInsert: {
-            key: SETTINGS_KEY,
+            freeLikeReset: 'never',
+            freeLikeResetDays: 5,
             trialDays: 7,
           },
         },
@@ -66,14 +66,60 @@ const ensurePlatform = async () => {
   return ready;
 };
 
+const RESET_MODES = ['never', 'daily', 'every_5_days', 'weekly', 'monthly', 'custom'];
+
+const normalizeReset = (value) => {
+  const mode = String(value || 'never').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (mode === 'day' || mode === 'everyday' || mode === 'every_day') return 'daily';
+  if (mode === '5_days' || mode === 'five_days') return 'every_5_days';
+  if (mode === 'week' || mode === 'every_week') return 'weekly';
+  if (mode === 'month' || mode === 'every_month') return 'monthly';
+  if (mode === 'lifetime' || mode === 'none') return 'never';
+  return RESET_MODES.includes(mode) ? mode : 'never';
+};
+
+const periodStartedAt = (settings, now = new Date()) => {
+  const mode = normalizeReset(settings?.freeLikeReset);
+  if (mode === 'never') return null;
+  const d = new Date(now);
+  if (mode === 'daily') {
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }
+  if (mode === 'weekly') {
+    const diff = (d.getDay() + 6) % 7;
+    d.setDate(d.getDate() - diff);
+    d.setHours(0, 0, 0, 0);
+    return d;
+  }
+  if (mode === 'monthly') {
+    return new Date(d.getFullYear(), d.getMonth(), 1);
+  }
+  const days = mode === 'every_5_days' ? 5 : Math.max(1, Number(settings?.freeLikeResetDays) || 5);
+  return new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+};
+
+const periodEndsAt = (settings, now = new Date()) => {
+  const start = periodStartedAt(settings, now);
+  if (!start) return null;
+  const mode = normalizeReset(settings?.freeLikeReset);
+  if (mode === 'daily') return new Date(start.getTime() + 24 * 60 * 60 * 1000);
+  if (mode === 'weekly') return new Date(start.getTime() + 7 * 24 * 60 * 60 * 1000);
+  if (mode === 'monthly') return new Date(start.getFullYear(), start.getMonth() + 1, 1);
+  const days = mode === 'every_5_days' ? 5 : Math.max(1, Number(settings?.freeLikeResetDays) || 5);
+  return new Date(start.getTime() + days * 24 * 60 * 60 * 1000);
+};
+
 const getSettings = async () => {
   await ensurePlatform();
   const doc = await AppSetting.findOne({ key: SETTINGS_KEY });
-  const cap = (value, fallback) => Math.min(5, Math.max(1, Number(value) || fallback));
+  const cap = (value, fallback) => Math.min(1000, Math.max(1, Number(value) || fallback));
   return {
     freeLikeLimit: cap(doc?.freeLikeLimit, 5),
     freeLikeLimitWoman: cap(doc?.freeLikeLimitWoman, DEFAULT_FREE_LIKES.woman),
     freeLikeLimitMan: cap(doc?.freeLikeLimitMan, DEFAULT_FREE_LIKES.man),
+    freeLikeReset: normalizeReset(doc?.freeLikeReset),
+    freeLikeResetDays: cap(doc?.freeLikeResetDays, 5),
     trialDays: Math.max(1, Number(doc?.trialDays) || 7),
     eliteEyebrow: String(doc?.eliteEyebrow || 'Handles Premium'),
     eliteTitle: String(doc?.eliteTitle || 'Connect with more meaningful matches'),
@@ -88,7 +134,7 @@ const freeLikeLimitForGender = (settings, gender) => {
   const bucket = genderBucket(gender);
   if (bucket === 'woman') return settings.freeLikeLimitWoman;
   if (bucket === 'man') return settings.freeLikeLimitMan;
-  return settings.freeLikeLimitMan;
+  return settings.freeLikeLimit;
 };
 
 const freeLikeLimitForUser = async (userId) => {
@@ -98,7 +144,7 @@ const freeLikeLimitForUser = async (userId) => {
   ]);
   return {
     settings,
-    limit: Math.min(5, freeLikeLimitForGender(settings, profile?.gender)),
+    limit: freeLikeLimitForGender(settings, profile?.gender),
     gender: profile?.gender || '',
   };
 };
@@ -121,6 +167,12 @@ const updateSettings = async (patch) => {
   }
   if (patch.freeLikeLimitMan != null) {
     next.freeLikeLimitMan = clamp(patch.freeLikeLimitMan, 'Men free like limit');
+  }
+  if (patch.freeLikeReset != null) {
+    next.freeLikeReset = normalizeReset(patch.freeLikeReset);
+  }
+  if (patch.freeLikeResetDays != null) {
+    next.freeLikeResetDays = clamp(patch.freeLikeResetDays, 'Reset days');
   }
   if (patch.trialDays != null) {
     const days = Number(patch.trialDays);
@@ -182,6 +234,9 @@ module.exports = {
   freeLikeLimitForGender,
   freeLikeLimitForUser,
   updateSettings,
+  periodStartedAt,
+  periodEndsAt,
+  normalizeReset,
   daysUntil,
   isEligible,
   currentSubscription,

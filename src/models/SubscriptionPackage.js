@@ -24,6 +24,9 @@ const durationSchema = new mongoose.Schema(
     discountPercent: { type: Number, default: 0, min: 0, max: 100 },
     periodLabel: { type: String, default: '' },
     active: { type: Boolean, default: true },
+    // -1 = unlimited for this billing window; 0 = none; >0 = cap
+    likeLimit: { type: Number, default: -1 },
+    greetingLimit: { type: Number, default: -1 },
   },
   { _id: true },
 );

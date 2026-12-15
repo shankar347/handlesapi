@@ -4,7 +4,7 @@
  */
 const { currentSubscription, isEligible } = require('./platformService');
 const { isPaidPlan } = require('./matchPreferences');
-const { resolvePlan } = require('./packageCatalogService');
+const { resolvePlan, parseQuota } = require('./packageCatalogService');
 
 const FEATURE = {
   SEE_LIKES: 'see_likes',
@@ -99,7 +99,34 @@ const hasFeature = async (userId, featureKey) => {
 
 const canSeeWhoLikedYou = (userId) => hasFeature(userId, FEATURE.SEE_LIKES);
 
-const canSendGreetings = (userId) => hasFeature(userId, FEATURE.GREETINGS);
+const canSendGreetings = async (userId) => {
+  const access = await paidEligible(userId);
+  if (!access.ok) {
+    return {
+      allowed: false,
+      reason: access.trial ? 'TRIAL_LIMITED' : 'SUBSCRIPTION_REQUIRED',
+      subscription: access.subscription,
+      planId: access.planId,
+    };
+  }
+  const greetingLimit = parseQuota(access.package?.greetingLimit, -1);
+  if (greetingLimit === 0) {
+    return {
+      allowed: false,
+      reason: 'FEATURE_DISABLED',
+      subscription: access.subscription,
+      planId: access.planId,
+    };
+  }
+  if (greetingLimit > 0) {
+    return {
+      allowed: true,
+      subscription: access.subscription,
+      planId: access.planId,
+    };
+  }
+  return hasFeature(userId, FEATURE.GREETINGS);
+};
 
 module.exports = {
   FEATURE,

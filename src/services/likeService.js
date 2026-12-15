@@ -7,11 +7,14 @@ const { notifyOnce } = require('./notificationService');
 const {
   currentSubscription,
   isEligible,
+  freeLikeLimitForUser,
+  getSettings,
+  periodStartedAt,
+  periodEndsAt,
 } = require('./platformService');
 const { canSendGreetings } = require('./entitlementService');
 const { isPaidPlan } = require('./matchPreferences');
-
-const FREE_LIKE_LIMIT = 5;
+const { resolvePlan, parseQuota } = require('./packageCatalogService');
 
 const pairKeyFor = (a, b) => [String(a), String(b)].sort().join(':');
 
@@ -23,65 +26,88 @@ const sexualityOf = (profile) =>
 const LIKES_PROFILE_SELECT =
   'userId name photos city state prompt bio faceVerified birthday gender sexuality orientation sexualOrientation occupation height education religion intention drinking smoking languages boostedUntil';
 
-const likesUsed = (userId) => Like.countDocuments({ fromUser: userId });
-
-const syncFreeLikeCounter = async (userId) => {
-  const counted = await likesUsed(userId);
-  await User.updateOne(
-    {
-      _id: userId,
-      $or: [{ freeLikesConsumed: { $exists: false } }, { freeLikesConsumed: { $lt: counted } }],
-    },
-    { $set: { freeLikesConsumed: counted } },
-  );
-  const account = await User.findById(userId).select('freeLikesConsumed').lean();
-  return Math.max(counted, Number(account?.freeLikesConsumed) || 0);
+const likesUsedSince = (userId, since) => {
+  const query = { fromUser: userId };
+  if (since) query.createdAt = { $gte: since };
+  return Like.countDocuments(query);
 };
 
-const consumeFreeLikeSlot = async (userId, limit) => {
-  await syncFreeLikeCounter(userId);
-  return User.findOneAndUpdate(
-    {
-      _id: userId,
-      $expr: { $lt: [{ $ifNull: ['$freeLikesConsumed', 0] }, limit] },
-    },
-    { $inc: { freeLikesConsumed: 1 } },
-    { new: true },
-  );
+const greetingsUsedSince = (userId, since) => {
+  const query = { fromUser: userId, kind: 'greeting' };
+  if (since) query.createdAt = { $gte: since };
+  return Like.countDocuments(query);
 };
 
-const releaseFreeLikeSlot = async (userId) => {
-  await User.updateOne(
-    { _id: userId, freeLikesConsumed: { $gt: 0 } },
-    { $inc: { freeLikesConsumed: -1 } },
-  );
+const planForSubscription = async (subscription) => {
+  if (!subscription?.planId || !isPaidPlan(subscription.planId)) return null;
+  try {
+    return await resolvePlan(subscription.planId, { forPurchase: false });
+  } catch {
+    return null;
+  }
 };
+
+const windowStartForPlan = (subscription) =>
+  subscription?.startsAt ? new Date(subscription.startsAt) : null;
+
+const consumeFreeLikeSlot = async (userId, limit, since) => {
+  const used = await likesUsedSince(userId, since);
+  if (used >= limit) return null;
+  return { freeLikesConsumed: used + 1 };
+};
+
+const releaseFreeLikeSlot = async () => {};
 
 const entitlementFor = async (userId) => {
-  const [profile, subscription, account] = await Promise.all([
+  const [profile, subscription, account, quota, settings] = await Promise.all([
     Profile.findOne({ userId }).select('faceVerified faceSkipped gender').lean(),
     currentSubscription(userId),
     User.findById(userId).select('emailVerified freeLikesConsumed').lean(),
+    freeLikeLimitForUser(userId),
+    getSettings(),
   ]);
-  const counted = await likesUsed(userId);
-  const used = Math.max(counted, Number(account?.freeLikesConsumed) || 0);
   const eligible = isEligible(subscription);
-  const paidUnlimited = Boolean(eligible && isPaidPlan(subscription?.planId));
-  const limit = FREE_LIKE_LIMIT;
-  const remaining = paidUnlimited ? null : Math.max(0, limit - used);
+  const paid = Boolean(eligible && isPaidPlan(subscription?.planId));
+  const plan = paid ? await planForSubscription(subscription) : null;
+  const likeLimitPaid = parseQuota(plan?.likeLimit, -1);
+  const greetingLimitPaid = parseQuota(plan?.greetingLimit, -1);
+  const unlimitedLikes = paid && likeLimitPaid < 0;
+  const since = paid ? windowStartForPlan(subscription) : periodStartedAt(settings);
+  const [used, greetingsUsed] = await Promise.all([
+    likesUsedSince(userId, since),
+    greetingsUsedSince(userId, since),
+  ]);
+  const remaining = unlimitedLikes ? null : Math.max(0, (paid ? likeLimitPaid : quota.limit) - used);
+  const unlimitedGreetings = paid && greetingLimitPaid < 0;
+  const greetingsRemaining =
+    !paid || greetingLimitPaid === 0
+      ? 0
+      : unlimitedGreetings
+        ? null
+        : Math.max(0, greetingLimitPaid - greetingsUsed);
   const fullyVerified = Boolean(profile?.faceVerified) && Boolean(account?.emailVerified);
   const greetAccess = await canSendGreetings(userId);
+  const canGreet =
+    Boolean(greetAccess.allowed) &&
+    fullyVerified &&
+    (unlimitedGreetings || greetingsRemaining > 0);
   return {
     faceVerified: Boolean(profile?.faceVerified),
     faceSkipped: Boolean(profile?.faceSkipped),
     emailVerified: Boolean(account?.emailVerified),
     gender: profile?.gender || '',
-    limit,
+    limit: paid && !unlimitedLikes ? likeLimitPaid : quota.limit,
     used,
     remaining,
-    unlimitedLikes: paidUnlimited,
-    canLike: fullyVerified && (paidUnlimited || used < limit),
-    canGreet: Boolean(greetAccess.allowed) && fullyVerified,
+    unlimitedLikes,
+    canLike: fullyVerified && (unlimitedLikes || used < (paid ? likeLimitPaid : quota.limit)),
+    canGreet,
+    greetingLimit: paid ? greetingLimitPaid : 0,
+    greetingsUsed: paid ? greetingsUsed : 0,
+    greetingsRemaining: paid ? greetingsRemaining : 0,
+    reset: paid ? 'plan' : settings.freeLikeReset,
+    resetDays: settings.freeLikeResetDays,
+    resetsAt: unlimitedLikes ? null : paid ? subscription?.expiresAt || null : periodEndsAt(settings),
     subscription: subscription
       ? {
           planId: subscription.planId,
@@ -169,19 +195,44 @@ const createLike = async (fromUserId, toUserId, extras = {}) => {
 
   const subscription = await currentSubscription(fromUserId);
   const eligible = isEligible(subscription);
-  const paidUnlimited = Boolean(eligible && isPaidPlan(subscription?.planId));
-  const freeLikeLimit = FREE_LIKE_LIMIT;
+  const paid = Boolean(eligible && isPaidPlan(subscription?.planId));
+  const plan = paid ? await planForSubscription(subscription) : null;
+  const likeLimitPaid = parseQuota(plan?.likeLimit, -1);
+  const greetingLimitPaid = parseQuota(plan?.greetingLimit, -1);
+  const paidUnlimited = paid && likeLimitPaid < 0;
+  const [quota, settings] = await Promise.all([
+    freeLikeLimitForUser(fromUserId),
+    getSettings(),
+  ]);
+  const freeLikeLimit = quota.limit;
+  const since = paid ? windowStartForPlan(subscription) : periodStartedAt(settings);
   let consumedFree = false;
   let slot = null;
+
+  if (kind === 'greeting' && paid && greetingLimitPaid >= 0) {
+    const greetUsed = await greetingsUsedSince(fromUserId, since);
+    if (greetingLimitPaid === 0 || greetUsed >= greetingLimitPaid) {
+      const error = new Error('Your plan greetings are used up for this period.');
+      error.statusCode = 402;
+      error.code = 'GREETINGS_EXHAUSTED';
+      throw error;
+    }
+  }
+
   if (!paidUnlimited) {
-    slot = await consumeFreeLikeSlot(fromUserId, freeLikeLimit);
+    const cap = paid ? likeLimitPaid : freeLikeLimit;
+    slot = await consumeFreeLikeSlot(fromUserId, cap, since);
     if (!slot) {
-      const error = new Error('Your free likes are exhausted. Upgrade to keep liking profiles.');
+      const error = new Error(
+        paid
+          ? 'Your plan likes are used up for this period. Renew or pick a higher plan.'
+          : 'Your free likes are exhausted. Upgrade to keep liking profiles.',
+      );
       error.statusCode = 402;
       error.code = 'LIKES_EXHAUSTED';
       throw error;
     }
-    consumedFree = true;
+    consumedFree = !paid;
   }
 
   let like;
@@ -205,7 +256,7 @@ const createLike = async (fromUserId, toUserId, extras = {}) => {
 
   if (consumedFree) {
     const usedNow = Math.max(
-      await likesUsed(fromUserId),
+      await likesUsedSince(fromUserId, since),
       Number(slot?.freeLikesConsumed) || 0,
     );
     const remaining = Math.max(0, freeLikeLimit - usedNow);

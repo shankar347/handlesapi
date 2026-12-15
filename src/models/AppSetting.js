@@ -6,6 +6,10 @@ const appSettingSchema = new mongoose.Schema(
     freeLikeLimit: { type: Number, default: 5 },
     freeLikeLimitWoman: { type: Number, default: 5 },
     freeLikeLimitMan: { type: Number, default: 5 },
+    /** never | daily | every_5_days | weekly | monthly | custom */
+    freeLikeReset: { type: String, default: 'never' },
+    /** Used when freeLikeReset is custom (or every_5_days). */
+    freeLikeResetDays: { type: Number, default: 5 },
     trialDays: { type: Number, default: 7 },
     eliteEyebrow: { type: String, default: 'Handles Premium' },
     eliteTitle: { type: String, default: 'Connect with more meaningful matches' },

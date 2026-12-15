@@ -30,6 +30,14 @@ const defaultDays = (duration, days) => {
   return DURATION_DAYS[duration] ?? 0;
 };
 
+/** -1 unlimited, 0 none, >0 cap. Missing values stay unlimited for existing plans. */
+const parseQuota = (value, fallback = -1) => {
+  if (value === '' || value == null) return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(-1, Math.round(n));
+};
+
 const toPurchasablePlan = (pkg, duration) => {
   if (!pkg || !duration) return null;
   return {
@@ -45,6 +53,7 @@ const toPurchasablePlan = (pkg, duration) => {
     allowsChat: pkg.kind === 'subscription',
     badge: pkg.badge || '',
     tagline: pkg.subtitle || '',
+    features: pkg.features || [],
     perks: (pkg.features || [])
       .filter((f) => f.enabled !== false)
       .sort((a, b) => (a.order || 0) - (b.order || 0))
@@ -54,6 +63,8 @@ const toPurchasablePlan = (pkg, duration) => {
     displayOrder: Number(pkg.displayOrder) || 0,
     status: pkg.status,
     durationActive: duration.active !== false,
+    likeLimit: parseQuota(duration.likeLimit, -1),
+    greetingLimit: parseQuota(duration.greetingLimit, -1),
   };
 };
 
@@ -288,6 +299,8 @@ const normalizeDurations = (durations = [], kind = 'subscription') => {
         discountPercent: Math.max(0, Math.min(100, Math.round(Number(row.discountPercent) || 0))),
         periodLabel: String(row.periodLabel || defaultPeriodLabel(duration)).trim(),
         active: row.active !== false,
+        likeLimit: parseQuota(row.likeLimit, -1),
+        greetingLimit: parseQuota(row.greetingLimit, -1),
       };
     })
     .filter(Boolean);
@@ -392,6 +405,8 @@ const presentMobilePackage = (pkg) => ({
       days: defaultDays(d.duration, d.days),
       discountPercent: Number(d.discountPercent) || 0,
       period: d.periodLabel || defaultPeriodLabel(d.duration),
+      likeLimit: parseQuota(d.likeLimit, -1),
+      greetingLimit: parseQuota(d.greetingLimit, -1),
       label:
         d.duration === 'week'
           ? 'Weekly'
@@ -754,5 +769,6 @@ module.exports = {
   isPaidPlanId,
   presentAdminPackage,
   slugify,
+  parseQuota,
   DURATION_DAYS,
 };
