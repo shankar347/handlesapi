@@ -69,6 +69,7 @@ const listConversations = async (req, res, next) => {
 
     const conversations = await Conversation.find({
       participants: req.user._id,
+      hiddenFor: { $ne: req.user._id },
     })
       .sort({ lastMessageAt: -1 })
       .lean();
@@ -136,7 +137,10 @@ const getMessages = async (req, res, next) => {
       return failure(res, { message: 'Conversation not found', statusCode: 404 });
     }
 
-    const messages = await Message.find({ conversationId: id })
+    const messages = await Message.find({
+      conversationId: id,
+      deletedFor: { $ne: req.user._id },
+    })
       .sort({ createdAt: 1 })
       .limit(200)
       .lean();
@@ -292,6 +296,7 @@ const sendMessage = async (req, res, next) => {
 
     conversation.lastMessageAt = new Date();
     conversation.lastMessageText = isVoice ? 'Voice message' : text;
+    conversation.hiddenFor = [];
     await conversation.save();
 
     const serialized = serializeMessage(message, req.user._id);
@@ -450,10 +455,87 @@ const startConversation = async (req, res, next) => {
   }
 };
 
+const loadOwnedConversation = async (id, userId) => {
+  const conversation = await Conversation.findById(id);
+  if (
+    !conversation ||
+    !conversation.participants.some((p) => String(p) === String(userId))
+  ) {
+    return null;
+  }
+  return conversation;
+};
+
+const hideConversation = async (req, res, next) => {
+  try {
+    const conversation = await loadOwnedConversation(req.params.id, req.user._id);
+    if (!conversation) {
+      return failure(res, { message: 'Conversation not found', statusCode: 404 });
+    }
+    await Conversation.updateOne(
+      { _id: conversation._id },
+      { $addToSet: { hiddenFor: req.user._id } },
+    );
+    return success(res, {
+      message: 'Chat deleted',
+      data: { conversationId: String(conversation._id) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const clearMessages = async (req, res, next) => {
+  try {
+    const conversation = await loadOwnedConversation(req.params.id, req.user._id);
+    if (!conversation) {
+      return failure(res, { message: 'Conversation not found', statusCode: 404 });
+    }
+    await Message.updateMany(
+      { conversationId: conversation._id },
+      { $addToSet: { deletedFor: req.user._id } },
+    );
+    return success(res, {
+      message: 'Chat cleared',
+      data: { conversationId: String(conversation._id) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const deleteMessages = async (req, res, next) => {
+  try {
+    const conversation = await loadOwnedConversation(req.params.id, req.user._id);
+    if (!conversation) {
+      return failure(res, { message: 'Conversation not found', statusCode: 404 });
+    }
+    const ids = Array.isArray(req.body?.messageIds)
+      ? req.body.messageIds.map((id) => String(id)).filter(Boolean)
+      : [];
+    if (!ids.length) {
+      return failure(res, { message: 'Select messages to delete', statusCode: 400 });
+    }
+    await Message.updateMany(
+      { conversationId: conversation._id, _id: { $in: ids } },
+      { $addToSet: { deletedFor: req.user._id } },
+    );
+    return success(res, {
+      message: 'Messages deleted',
+      data: { conversationId: String(conversation._id), messageIds: ids },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   listConversations,
   getMessages,
   sendMessage,
   startConversation,
   unmatchConversation,
+  hideConversation,
+  clearMessages,
+  deleteMessages,
 };

@@ -166,6 +166,58 @@ const activatePaidPlan = async (userId, plan, paymentMeta = {}) => {
   return { subscription, payment };
 };
 
+const planRank = (plan) => {
+  const order = Number(plan?.displayOrder);
+  if (Number.isFinite(order) && order > 0) return order;
+  return Number(plan?.price) || 0;
+};
+
+const sameMembershipPackage = (currentPlan, nextPlan) => {
+  if (!currentPlan || !nextPlan) return false;
+  if (currentPlan.packageId && nextPlan.packageId) {
+    return String(currentPlan.packageId) === String(nextPlan.packageId);
+  }
+  if (currentPlan.tier && nextPlan.tier) {
+    return String(currentPlan.tier) === String(nextPlan.tier);
+  }
+  return String(currentPlan.id) === String(nextPlan.id);
+};
+
+/** Paid memberships: no repurchase of the same package; only a higher package. Boost packs can repeat. */
+const assertCanPurchasePlan = async (userId, plan) => {
+  if (!plan || plan.kind === 'boost') return;
+  const current = await currentSubscription(userId);
+  if (!current || !isEligible(current) || current.planId === 'trial') return;
+
+  let currentPlan = null;
+  try {
+    currentPlan = await resolvePlan(current.planId, { forPurchase: false });
+  } catch {
+    currentPlan = null;
+  }
+
+  if (
+    String(current.planId) === String(plan.id) ||
+    sameMembershipPackage(currentPlan, plan)
+  ) {
+    const error = new Error(
+      'You already have this package. Choose a higher Elite plan to upgrade.',
+    );
+    error.statusCode = 409;
+    error.code = 'SAME_PACKAGE';
+    throw error;
+  }
+
+  if (currentPlan && planRank(plan) < planRank(currentPlan)) {
+    const error = new Error(
+      'You already have a higher plan. Upgrade only — downgrades are not available.',
+    );
+    error.statusCode = 409;
+    error.code = 'DOWNGRADE_NOT_ALLOWED';
+    throw error;
+  }
+};
+
 /** Dev/internal purchase (no gateway). Prefer Razorpay when keys exist. */
 const purchasePlan = async (userId, planId) => {
   const plan = await resolvePlan(planId, { forPurchase: true });
@@ -174,6 +226,7 @@ const purchasePlan = async (userId, planId) => {
     error.statusCode = 400;
     throw error;
   }
+  await assertCanPurchasePlan(userId, plan);
   return activatePaidPlan(userId, plan, { provider: 'internal' });
 };
 
@@ -184,6 +237,7 @@ const createRazorpayOrder = async (userId, planId) => {
     error.statusCode = 400;
     throw error;
   }
+  await assertCanPurchasePlan(userId, plan);
   if (!razorpayService.isConfigured()) {
     const error = new Error(
       'Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET to enable checkout. Until then use the test purchase in development.',

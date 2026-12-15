@@ -5,27 +5,70 @@ const User = require('../models/User');
 const Conversation = require('../models/Conversation');
 const { notifyOnce } = require('./notificationService');
 const {
-  freeLikeLimitForUser,
   currentSubscription,
   isEligible,
 } = require('./platformService');
 const { canSendGreetings } = require('./entitlementService');
+const { isPaidPlan } = require('./matchPreferences');
+
+const FREE_LIKE_LIMIT = 5;
 
 const pairKeyFor = (a, b) => [String(a), String(b)].sort().join(':');
 
-const likesUsed = (userId) => Like.countDocuments({ fromUser: userId, consumedFree: true });
+const sexualityOf = (profile) =>
+  String(
+    profile?.sexuality || profile?.orientation || profile?.sexualOrientation || '',
+  ).trim();
+
+const LIKES_PROFILE_SELECT =
+  'userId name photos city state prompt bio faceVerified birthday gender sexuality orientation sexualOrientation occupation height education religion intention drinking smoking languages boostedUntil';
+
+const likesUsed = (userId) => Like.countDocuments({ fromUser: userId });
+
+const syncFreeLikeCounter = async (userId) => {
+  const counted = await likesUsed(userId);
+  await User.updateOne(
+    {
+      _id: userId,
+      $or: [{ freeLikesConsumed: { $exists: false } }, { freeLikesConsumed: { $lt: counted } }],
+    },
+    { $set: { freeLikesConsumed: counted } },
+  );
+  const account = await User.findById(userId).select('freeLikesConsumed').lean();
+  return Math.max(counted, Number(account?.freeLikesConsumed) || 0);
+};
+
+const consumeFreeLikeSlot = async (userId, limit) => {
+  await syncFreeLikeCounter(userId);
+  return User.findOneAndUpdate(
+    {
+      _id: userId,
+      $expr: { $lt: [{ $ifNull: ['$freeLikesConsumed', 0] }, limit] },
+    },
+    { $inc: { freeLikesConsumed: 1 } },
+    { new: true },
+  );
+};
+
+const releaseFreeLikeSlot = async (userId) => {
+  await User.updateOne(
+    { _id: userId, freeLikesConsumed: { $gt: 0 } },
+    { $inc: { freeLikesConsumed: -1 } },
+  );
+};
 
 const entitlementFor = async (userId) => {
-  const [quota, used, profile, subscription, account] = await Promise.all([
-    freeLikeLimitForUser(userId),
-    likesUsed(userId),
+  const [profile, subscription, account] = await Promise.all([
     Profile.findOne({ userId }).select('faceVerified faceSkipped gender').lean(),
     currentSubscription(userId),
-    User.findById(userId).select('emailVerified').lean(),
+    User.findById(userId).select('emailVerified freeLikesConsumed').lean(),
   ]);
+  const counted = await likesUsed(userId);
+  const used = Math.max(counted, Number(account?.freeLikesConsumed) || 0);
   const eligible = isEligible(subscription);
-  const limit = quota.limit;
-  const remaining = Math.max(0, limit - used);
+  const paidUnlimited = Boolean(eligible && isPaidPlan(subscription?.planId));
+  const limit = FREE_LIKE_LIMIT;
+  const remaining = paidUnlimited ? null : Math.max(0, limit - used);
   const fullyVerified = Boolean(profile?.faceVerified) && Boolean(account?.emailVerified);
   const greetAccess = await canSendGreetings(userId);
   return {
@@ -36,7 +79,8 @@ const entitlementFor = async (userId) => {
     limit,
     used,
     remaining,
-    canLike: fullyVerified && (used < limit || eligible),
+    unlimitedLikes: paidUnlimited,
+    canLike: fullyVerified && (paidUnlimited || used < limit),
     canGreet: Boolean(greetAccess.allowed) && fullyVerified,
     subscription: subscription
       ? {
@@ -125,16 +169,19 @@ const createLike = async (fromUserId, toUserId, extras = {}) => {
 
   const subscription = await currentSubscription(fromUserId);
   const eligible = isEligible(subscription);
-  const { limit: freeLikeLimit } = await freeLikeLimitForUser(fromUserId);
-  const used = await likesUsed(fromUserId);
+  const paidUnlimited = Boolean(eligible && isPaidPlan(subscription?.planId));
+  const freeLikeLimit = FREE_LIKE_LIMIT;
   let consumedFree = false;
-  if (used < freeLikeLimit) {
+  let slot = null;
+  if (!paidUnlimited) {
+    slot = await consumeFreeLikeSlot(fromUserId, freeLikeLimit);
+    if (!slot) {
+      const error = new Error('Your free likes are exhausted. Upgrade to keep liking profiles.');
+      error.statusCode = 402;
+      error.code = 'LIKES_EXHAUSTED';
+      throw error;
+    }
     consumedFree = true;
-  } else if (!eligible) {
-    const error = new Error('Your free likes are exhausted. Upgrade to keep liking profiles.');
-    error.statusCode = 402;
-    error.code = 'LIKES_EXHAUSTED';
-    throw error;
   }
 
   let like;
@@ -148,6 +195,7 @@ const createLike = async (fromUserId, toUserId, extras = {}) => {
       comment,
     });
   } catch (error) {
+    if (consumedFree) await releaseFreeLikeSlot(fromUserId);
     if (error && error.code === 11000) {
       const raced = await Like.findOne({ fromUser: fromUserId, toUser: toUserId });
       return { like: raced, created: false, matched: false, entitlement: await entitlementFor(fromUserId) };
@@ -156,23 +204,19 @@ const createLike = async (fromUserId, toUserId, extras = {}) => {
   }
 
   if (consumedFree) {
-    const usedNow = await likesUsed(fromUserId);
-    if (usedNow > freeLikeLimit) {
-      await Like.deleteOne({ _id: like._id });
-      const error = new Error('Your free likes are exhausted. Upgrade to keep liking profiles.');
-      error.statusCode = 402;
-      error.code = 'LIKES_EXHAUSTED';
-      throw error;
-    }
-    const remaining = freeLikeLimit - usedNow;
-    if (remaining === 5 || remaining === 1) {
+    const usedNow = Math.max(
+      await likesUsed(fromUserId),
+      Number(slot?.freeLikesConsumed) || 0,
+    );
+    const remaining = Math.max(0, freeLikeLimit - usedNow);
+    if (remaining === 2 || remaining === 1) {
       await notifyOnce(fromUserId, {
         dedupeKey: `likes-remaining:${fromUserId}:${remaining}`,
         type: 'likes_remaining',
         title: `You have ${remaining} free like${remaining === 1 ? '' : 's'} remaining`,
         body: remaining === 1
           ? 'You have 1 free like remaining.'
-          : 'You have 5 free likes remaining.',
+          : `You have ${remaining} free likes remaining.`,
         data: { route: 'Discover' },
       });
     }
@@ -312,9 +356,7 @@ const listReceivedLikes = async (userId) => {
   const fromIds = inbound.map((row) => row.fromUser);
   const [profiles, myOutbound, matches, popularCounts] = await Promise.all([
     Profile.find({ userId: { $in: fromIds } })
-      .select(
-        'userId name photos city prompt bio faceVerified birthday gender occupation height education religion intention boostedUntil',
-      )
+      .select(LIKES_PROFILE_SELECT)
       .lean(),
     Like.find({ fromUser: userId, toUser: { $in: fromIds } }).select('toUser').lean(),
     Match.find({ users: userId }).select('users pairKey conversationId').lean(),
@@ -354,13 +396,19 @@ const listReceivedLikes = async (userId) => {
           null,
         photos: Array.isArray(profile.photos) ? profile.photos.filter(Boolean).slice(0, 6) : [],
         city: profile.city || '',
+        state: profile.state || '',
         age: ageFromBirthday(profile.birthday),
         gender: profile.gender || '',
+        sexuality: sexualityOf(profile),
+        orientation: sexualityOf(profile),
         occupation: profile.occupation || '',
         height: profile.height || '',
         education: profile.education || '',
         religion: profile.religion || '',
         intention: profile.intention || '',
+        drinking: profile.drinking || '',
+        smoking: profile.smoking || '',
+        languages: Array.isArray(profile.languages) ? profile.languages.filter(Boolean) : [],
         bio: profile.bio || '',
         isBoosted: Boolean(profile.boostedUntil && new Date(profile.boostedUntil) > new Date()),
         faceVerified: Boolean(profile.faceVerified),
@@ -409,9 +457,7 @@ const listSentLikes = async (userId) => {
   const toIds = outbound.map((row) => row.toUser);
   const [profiles, inbound, matches] = await Promise.all([
     Profile.find({ userId: { $in: toIds } })
-      .select(
-        'userId name photos city prompt bio faceVerified birthday gender occupation height education religion intention boostedUntil',
-      )
+      .select(LIKES_PROFILE_SELECT)
       .lean(),
     Like.find({ fromUser: { $in: toIds }, toUser: userId }).select('fromUser kind comment').lean(),
     Match.find({ users: userId }).select('users pairKey conversationId').lean(),
@@ -447,13 +493,19 @@ const listSentLikes = async (userId) => {
           null,
         photos: Array.isArray(profile.photos) ? profile.photos.filter(Boolean).slice(0, 6) : [],
         city: profile.city || '',
+        state: profile.state || '',
         age: ageFromBirthday(profile.birthday),
         gender: profile.gender || '',
+        sexuality: sexualityOf(profile),
+        orientation: sexualityOf(profile),
         occupation: profile.occupation || '',
         height: profile.height || '',
         education: profile.education || '',
         religion: profile.religion || '',
         intention: profile.intention || '',
+        drinking: profile.drinking || '',
+        smoking: profile.smoking || '',
+        languages: Array.isArray(profile.languages) ? profile.languages.filter(Boolean) : [],
         bio: profile.bio || '',
         isBoosted: Boolean(profile.boostedUntil && new Date(profile.boostedUntil) > new Date()),
         faceVerified: Boolean(profile.faceVerified),

@@ -51,6 +51,7 @@ const toPurchasablePlan = (pkg, duration) => {
       .map((f) => f.label),
     boostCount: pkg.kind === 'boost' ? Math.max(1, Number(pkg.boostCount) || 1) : 0,
     discountPercent: Number(duration.discountPercent) || 0,
+    displayOrder: Number(pkg.displayOrder) || 0,
     status: pkg.status,
     durationActive: duration.active !== false,
   };

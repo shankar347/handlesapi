@@ -261,7 +261,11 @@ const verifyEmail = async (req, res, next) => {
       return failure(res, { message: 'No email on this account', statusCode: 400 });
     }
     if (user.emailVerified) {
-      return success(res, { message: 'Email already verified', data: { emailVerified: true } });
+      const profile = await Profile.findOne({ userId: user._id });
+      return success(res, {
+        message: 'Email already verified',
+        data: { emailVerified: true, user: publicUser(user, profile) },
+      });
     }
     if (!codeMatches(user, req.body?.code)) {
       return failure(res, { message: 'That code is invalid or expired', statusCode: 400 });
@@ -270,7 +274,12 @@ const verifyEmail = async (req, res, next) => {
     user.emailVerifyHash = null;
     user.emailVerifyExpires = null;
     await user.save();
-    return success(res, { message: 'Email verified', data: { emailVerified: true } });
+    req.user.emailVerified = true;
+    const profile = await Profile.findOne({ userId: user._id });
+    return success(res, {
+      message: 'Email verified',
+      data: { emailVerified: true, user: publicUser(user, profile) },
+    });
   } catch (error) {
     return next(error);
   }
@@ -327,14 +336,28 @@ const updateEmail = async (req, res, next) => {
       return failure(res, { message: 'Email already registered', statusCode: 409 });
     }
     const user = await User.findById(req.user._id);
+    const sameEmail = user.email && user.email === email;
+    if (sameEmail && user.emailVerified) {
+      const profile = await Profile.findOne({ userId: user._id });
+      return success(res, {
+        message: 'Email already verified',
+        data: {
+          sent: false,
+          email: user.email,
+          emailVerified: true,
+          user: publicUser(user, profile),
+        },
+      });
+    }
     if (user.emailVerifySentAt && Date.now() - user.emailVerifySentAt.getTime() < 30000) {
       return failure(res, { message: 'Wait a few seconds before requesting another code', statusCode: 429 });
     }
     user.email = email;
-    user.emailVerified = false;
-    user.emailVerifyHash = null;
-    user.emailVerifyExpires = null;
-    await user.save();
+    if (!sameEmail) {
+      user.emailVerified = false;
+      user.emailVerifyHash = null;
+      user.emailVerifyExpires = null;
+    }
 
     const verification = await issueEmailCode(user);
     await notifyOnce(user._id, {

@@ -20,6 +20,8 @@ const userSchema = new mongoose.Schema(
     emailVerifySentAt: { type: Date, default: null },
     onboardingComplete: { type: Boolean, default: false },
     homeReachedAt: { type: Date, default: null },
+    /** Successful free likes counted toward the unpaid allowance. */
+    freeLikesConsumed: { type: Number, default: 0 },
     notificationPrefs: {
       push: { type: Boolean, default: true },
       inApp: { type: Boolean, default: true },

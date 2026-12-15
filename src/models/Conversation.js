@@ -12,6 +12,7 @@ const conversationSchema = new mongoose.Schema(
     isBot: { type: Boolean, default: false },
     lastMessageAt: { type: Date, default: Date.now },
     lastMessageText: { type: String, default: '' },
+    hiddenFor: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   },
   { timestamps: true },
 );

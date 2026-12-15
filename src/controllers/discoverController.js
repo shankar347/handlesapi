@@ -5,7 +5,6 @@ const Subscription = require('../models/Subscription');
 const { success, failure } = require('../utils/apiResponse');
 const {
   prefersGender,
-  strictPrefersGender,
   locationScore,
   distanceKmFromScore,
   ageFrom,
@@ -109,9 +108,14 @@ const listDiscover = async (req, res, next) => {
 
     const hasQuery = (key) =>
       req.query[key] != null && String(req.query[key]).trim() !== '';
-    const ageMin = hasQuery('ageMin') ? Number(req.query.ageMin) || 18 : 18;
-    const ageMax = hasQuery('ageMax') ? Number(req.query.ageMax) || 99 : 99;
+    const ageMin = hasQuery('ageMin') ? Number(req.query.ageMin) || 18 : null;
+    const ageMax = hasQuery('ageMax') ? Number(req.query.ageMax) || 99 : null;
     const genderFilter = String(req.query.gender || 'preferred');
+    const hopingToMeet = []
+      .concat(req.query.hopingToMeet || [])
+      .flatMap((row) => String(row || '').split(','))
+      .map((row) => row.trim())
+      .filter((row) => row && !['preferred', 'any', 'my preference'].includes(row.toLowerCase()));
     const intention = String(req.query.intention || 'Any');
     const cityFilter = String(req.query.city || '').trim();
     const drinkingFilter = String(req.query.drinking || 'Any').trim();
@@ -153,34 +157,49 @@ const listDiscover = async (req, res, next) => {
     );
 
     // Show active members with a profile (email verify not required for discover pool).
-    const users = await User.find({
+    const userQuery = {
       _id: { $ne: req.user._id },
       role: 'user',
       status: 'active',
       email: { $not: /handles\.bot@/i },
-    })
-      .select('_id')
-      .limit(800)
-      .lean();
-
-    const ids = users
-      .map((user) => user._id)
-      .filter((id) => !likedIds.has(String(id)) && !blockedIds.has(String(id)));
+    };
+    const [recentUsers, nearby] = await Promise.all([
+      User.find(userQuery).select('_id').sort({ createdAt: -1 }).limit(2000).lean(),
+      me.city
+        ? Profile.find({
+            userId: { $ne: req.user._id },
+            city: new RegExp(`^${String(me.city).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
+            name: { $nin: ['', null] },
+          })
+            .select('userId')
+            .limit(500)
+            .lean()
+        : [],
+    ]);
+    const ids = [
+      ...recentUsers.map((user) => user._id),
+      ...nearby.map((row) => row.userId),
+    ].filter((id) => id && !likedIds.has(String(id)) && !blockedIds.has(String(id)));
     const profiles = await Profile.find({
       userId: { $in: ids },
       name: { $nin: ['', null] },
     }).lean();
 
+    const genderWanted = hopingToMeet.length ? hopingToMeet : me.interestedIn;
     const matchesFilters = (profile, { requireMutual }) => {
-      // "Interested in" from the profile is the hard boundary; the gender filter can only narrow it.
-      // Old app builds send gender=Everyone by default, so that must never widen the pool.
-      if (!strictPrefersGender(me.interestedIn, profile.gender)) return false;
-      const narrowsGender = !['preferred', '', 'Any', 'Everyone'].includes(genderFilter);
-      if (narrowsGender && !strictPrefersGender([genderFilter], profile.gender)) return false;
+      // Default Discover: viewer's "hoping to meet" / interestedIn only.
+      // Applied gender chips can narrow that list, never widen past Everyone.
+      if (!prefersGender(genderWanted, profile.gender)) return false;
+      const narrowsGender =
+        hopingToMeet.length > 0
+        || !['preferred', '', 'Any', 'Everyone'].includes(genderFilter);
+      if (narrowsGender && hopingToMeet.length === 0 && !prefersGender([genderFilter], profile.gender)) {
+        return false;
+      }
       if (requireMutual && !prefersGender(profile.interestedIn, me.gender)) return false;
 
       const age = ageFrom(profile.birthday);
-      if (age != null && (age < ageMin || age > ageMax)) {
+      if (ageMin != null && ageMax != null && age != null && (age < ageMin || age > ageMax)) {
         return false;
       }
 
@@ -236,7 +255,7 @@ const listDiscover = async (req, res, next) => {
     const scoreCard = (profile) => {
       let score = locationScore(me, profile);
       const age = ageFrom(profile.birthday);
-      if (age != null && age >= ageMin && age <= ageMax) score += 15;
+      if (ageMin == null || (age != null && age >= ageMin && age <= ageMax)) score += 15;
       if (profile.photos?.length) score += 10;
       if (profile.faceVerified) score += 5;
       const uid = String(profile.userId);
@@ -282,6 +301,7 @@ const listDiscover = async (req, res, next) => {
               ageMax,
               ageDealbreaker: true,
               gender: genderFilter,
+              hopingToMeet,
               intention,
               city: cityFilter || null,
               distanceKm: maxKm,

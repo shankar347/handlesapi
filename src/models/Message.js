@@ -25,6 +25,7 @@ const messageSchema = new mongoose.Schema(
     audioFormat: { type: String, default: '' },
     audioSize: { type: Number, default: 0 },
     readBy: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+    deletedFor: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   },
   { timestamps: true },
 );

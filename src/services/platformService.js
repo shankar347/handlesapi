@@ -18,10 +18,10 @@ const PAID_PLAN_IDS = new Set(
 );
 
 const DEFAULT_FREE_LIKES = {
-  woman: 50,
-  man: 10,
-  nonbinary: 10,
-  unknown: 10,
+  woman: 5,
+  man: 5,
+  nonbinary: 5,
+  unknown: 5,
 };
 
 let ready = null;
@@ -32,24 +32,17 @@ const ensurePlatform = async () => {
       await AppSetting.findOneAndUpdate(
         { key: SETTINGS_KEY },
         {
+          $set: {
+            freeLikeLimit: 5,
+            freeLikeLimitWoman: 5,
+            freeLikeLimitMan: 5,
+          },
           $setOnInsert: {
             key: SETTINGS_KEY,
-            freeLikeLimit: 10,
-            freeLikeLimitWoman: 50,
-            freeLikeLimitMan: 10,
             trialDays: 7,
           },
         },
         { upsert: true },
-      );
-      await AppSetting.updateOne(
-        { key: SETTINGS_KEY },
-        {
-          $set: {
-            freeLikeLimitWoman: 50,
-            freeLikeLimitMan: 10,
-          },
-        },
       );
       const email = (process.env.ADMIN_EMAIL || 'admin@hingeapp.local').toLowerCase();
       const existing = await User.findOne({ email });
@@ -76,10 +69,11 @@ const ensurePlatform = async () => {
 const getSettings = async () => {
   await ensurePlatform();
   const doc = await AppSetting.findOne({ key: SETTINGS_KEY });
+  const cap = (value, fallback) => Math.min(5, Math.max(1, Number(value) || fallback));
   return {
-    freeLikeLimit: Math.max(1, Number(doc?.freeLikeLimit) || 10),
-    freeLikeLimitWoman: Math.max(1, Number(doc?.freeLikeLimitWoman) || DEFAULT_FREE_LIKES.woman),
-    freeLikeLimitMan: Math.max(1, Number(doc?.freeLikeLimitMan) || DEFAULT_FREE_LIKES.man),
+    freeLikeLimit: cap(doc?.freeLikeLimit, 5),
+    freeLikeLimitWoman: cap(doc?.freeLikeLimitWoman, DEFAULT_FREE_LIKES.woman),
+    freeLikeLimitMan: cap(doc?.freeLikeLimitMan, DEFAULT_FREE_LIKES.man),
     trialDays: Math.max(1, Number(doc?.trialDays) || 7),
     eliteEyebrow: String(doc?.eliteEyebrow || 'Handles Premium'),
     eliteTitle: String(doc?.eliteTitle || 'Connect with more meaningful matches'),
@@ -104,7 +98,7 @@ const freeLikeLimitForUser = async (userId) => {
   ]);
   return {
     settings,
-    limit: freeLikeLimitForGender(settings, profile?.gender),
+    limit: Math.min(5, freeLikeLimitForGender(settings, profile?.gender)),
     gender: profile?.gender || '',
   };
 };
