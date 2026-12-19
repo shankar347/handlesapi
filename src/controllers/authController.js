@@ -5,6 +5,7 @@ const Profile = require('../models/Profile');
 const { success, failure } = require('../utils/apiResponse');
 const { JWT_SECRET } = require('../middleware/auth');
 const { issueEmailCode, codeMatches } = require('../services/emailService');
+const { issuePhoneCode, phoneCodeMatches } = require('../services/smsService');
 const { notifyOnce } = require('../services/notificationService');
 const { ensurePlatform } = require('../services/platformService');
 const { grantTrial } = require('../services/subscriptionService');
@@ -223,6 +224,13 @@ const login = async (req, res, next) => {
     }
     if (!user) {
       return failure(res, { message: 'Invalid credentials', statusCode: 401 });
+    }
+    if (user.status === 'deleted' || user.status === 'banned') {
+      return failure(res, {
+        message: 'This account was closed. Contact support if this is a mistake.',
+        statusCode: 403,
+        data: { code: 'ACCOUNT_CLOSED' },
+      });
     }
     const ok = await bcrypt.compare(String(password), user.passwordHash);
     if (!ok) {
@@ -468,6 +476,90 @@ const checkPhone = async (req, res, next) => {
   }
 };
 
+const sendPhoneOtp = async (req, res, next) => {
+  try {
+    const normalized = normalizePhone(req.body?.phone, req.body?.dialCode);
+    if (!normalized) {
+      return failure(res, { message: 'Valid phone number is required', statusCode: 400 });
+    }
+    const user = await User.findOne({ phone: normalized });
+    if (!user) {
+      return failure(res, {
+        message: 'No account found with this number',
+        statusCode: 404,
+        data: { code: 'PHONE_NOT_FOUND' },
+      });
+    }
+    if (user.status === 'deleted' || user.status === 'banned') {
+      return failure(res, {
+        message: 'This account was closed. Contact support if this is a mistake.',
+        statusCode: 403,
+        data: { code: 'ACCOUNT_CLOSED' },
+      });
+    }
+    const lastSent = user.phoneVerifySentAt ? new Date(user.phoneVerifySentAt).getTime() : 0;
+    if (Date.now() - lastSent < 20 * 1000) {
+      return failure(res, {
+        message: 'Wait a moment before requesting another code',
+        statusCode: 429,
+        data: { code: 'OTP_COOLDOWN' },
+      });
+    }
+    const issued = await issuePhoneCode(user);
+    return success(res, {
+      message: issued.sent ? 'Code sent' : 'Code generated',
+      data: {
+        phone: normalized,
+        sent: issued.sent,
+        devCode: issued.devCode,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const verifyPhoneOtp = async (req, res, next) => {
+  try {
+    const normalized = normalizePhone(req.body?.phone, req.body?.dialCode);
+    const code = String(req.body?.code || '').replace(/\D/g, '');
+    if (!normalized) {
+      return failure(res, { message: 'Valid phone number is required', statusCode: 400 });
+    }
+    if (code.length !== 4) {
+      return failure(res, { message: 'Enter the 4-digit code', statusCode: 400 });
+    }
+    const user = await User.findOne({ phone: normalized });
+    if (!user) {
+      return failure(res, { message: 'No account found with this number', statusCode: 404 });
+    }
+    if (user.status === 'deleted' || user.status === 'banned') {
+      return failure(res, {
+        message: 'This account was closed. Contact support if this is a mistake.',
+        statusCode: 403,
+        data: { code: 'ACCOUNT_CLOSED' },
+      });
+    }
+    if (!phoneCodeMatches(user, code)) {
+      return failure(res, { message: 'That code is incorrect or expired', statusCode: 400 });
+    }
+    user.phoneVerified = true;
+    user.phoneVerifyHash = null;
+    user.phoneVerifyExpires = null;
+    await user.save();
+    await ensurePlatform();
+    const profile = await Profile.findOne({ userId: user._id });
+    const entitlement = await entitlementFor(user._id);
+    const token = signToken(user);
+    return success(res, {
+      message: 'Logged in',
+      data: { token, user: publicUser(user, profile, entitlement) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 module.exports = {
   register,
   login,
@@ -478,5 +570,7 @@ module.exports = {
   markHomeReached,
   checkEmail,
   checkPhone,
+  sendPhoneOtp,
+  verifyPhoneOtp,
   normalizePhone,
 };

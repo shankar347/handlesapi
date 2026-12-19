@@ -465,6 +465,16 @@ const purchasedAfterFreeLikes = async (userId, limit) => {
   return used >= limit && Boolean(paid);
 };
 
+const adminGrantPlan = async (userId, planId) => {
+  const plan = await resolvePlan(planId, { forPurchase: false });
+  if (!plan) {
+    const error = new Error('Unknown package');
+    error.statusCode = 400;
+    throw error;
+  }
+  return activatePaidPlan(userId, plan, { provider: 'admin' });
+};
+
 module.exports = {
   purchasePlan,
   createRazorpayOrder,
@@ -472,6 +482,7 @@ module.exports = {
   cancelSubscription,
   runSubscriptionCycle,
   grantTrial,
+  adminGrantPlan,
   purchasedAfterFreeLikes,
   getSettings,
 };

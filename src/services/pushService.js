@@ -290,9 +290,7 @@ const notifyMatch = async (userId, { name, imageUrl, conversationId }) =>
     },
   });
 
-/** Admin broadcast — send the same push to every active device token (chunks of 500). */
-const sendToAll = async ({ title, body, data = {}, imageUrl = '' }) => {
-  const rows = await DeviceToken.find({ active: true }).lean();
+const sendToTokens = async (rows, { title, body, data = {}, imageUrl = '' }) => {
   if (!rows.length) {
     return { sent: 0, failed: 0, devices: 0, reason: 'no_tokens' };
   }
@@ -367,11 +365,31 @@ const sendToAll = async ({ title, body, data = {}, imageUrl = '' }) => {
   return { sent, failed, devices: rows.length };
 };
 
+/** Admin broadcast — every active device token. */
+const sendToAll = async (payload) => {
+  const rows = await DeviceToken.find({ active: true }).lean();
+  return sendToTokens(rows, payload);
+};
+
+/** Admin targeted push — active tokens for the given user ids. */
+const sendToUserIds = async (userIds, payload) => {
+  const ids = [...new Set((userIds || []).map((id) => String(id)))].filter(Boolean);
+  if (!ids.length) {
+    return { sent: 0, failed: 0, devices: 0, reason: 'no_users' };
+  }
+  const rows = await DeviceToken.find({
+    active: true,
+    userId: { $in: ids },
+  }).lean();
+  return sendToTokens(rows, payload);
+};
+
 module.exports = {
   initFirebase,
   getFirebaseStatus,
   sendToUser,
   sendToAll,
+  sendToUserIds,
   notifyNewMessage,
   notifyWelcome,
   notifyProfileTip,

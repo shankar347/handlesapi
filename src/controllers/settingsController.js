@@ -127,6 +127,15 @@ const patchPause = async (req, res, next) => {
   }
 };
 
+const DELETE_REASONS = [
+  'found_someone',
+  'not_meeting_people',
+  'too_many_notifications',
+  'privacy',
+  'taking_break',
+  'other',
+];
+
 const deleteAccount = async (req, res, next) => {
   try {
     const confirm = String(req.body?.confirm || '');
@@ -136,11 +145,28 @@ const deleteAccount = async (req, res, next) => {
         statusCode: 400,
       });
     }
-    // Soft-close: ban + hide. Payments/subscriptions retained for records.
+    const reason = String(req.body?.reason || '').trim();
+    if (!DELETE_REASONS.includes(reason)) {
+      return failure(res, {
+        message: 'Choose a reason for leaving',
+        statusCode: 400,
+      });
+    }
+    const note = String(req.body?.note || '').trim().slice(0, 500);
+    if (reason === 'other' && note.length < 3) {
+      return failure(res, {
+        message: 'Tell us a little more about why you’re leaving',
+        statusCode: 400,
+      });
+    }
     await User.findByIdAndUpdate(req.user._id, {
-      status: 'banned',
+      status: 'deleted',
       emailVerified: false,
       onboardingComplete: false,
+      deletionReason: reason,
+      deletionNote: note,
+      deletedAt: new Date(),
+      'privacySettings.profileVisibleInDiscover': false,
     });
     return success(res, {
       message: 'Account closed. Historical payments are retained as required.',
@@ -157,6 +183,7 @@ module.exports = {
   patchDiscovery,
   patchPause,
   deleteAccount,
+  DELETE_REASONS,
   DEFAULT_PRIVACY,
   DEFAULT_DISCOVERY,
 };

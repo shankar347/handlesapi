@@ -3,11 +3,14 @@ const { requireAuth, requireAdmin } = require('../middleware/auth');
 const {
   summary,
   listUsers,
+  listDeletedAccounts,
   userDetail,
   listSubscriptions,
   listMatches,
   patchSettings,
   broadcastPush,
+  grantPackage,
+  onboardUser,
 } = require('../controllers/adminController');
 const {
   packageStats,
@@ -25,7 +28,10 @@ const router = express.Router();
 router.use(requireAuth, requireAdmin);
 router.get('/summary', summary);
 router.get('/users', listUsers);
+router.post('/users/onboard', onboardUser);
+router.get('/deleted-accounts', listDeletedAccounts);
 router.get('/users/:id', userDetail);
+router.post('/users/:id/grant-package', grantPackage);
 router.get('/subscriptions', listSubscriptions);
 router.get('/matches', listMatches);
 router.patch('/settings', patchSettings);

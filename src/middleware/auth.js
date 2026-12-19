@@ -16,7 +16,7 @@ const requireAuth = async (req, res, next) => {
     }
     const payload = jwt.verify(token, JWT_SECRET);
     const user = await User.findById(payload.sub);
-    if (!user || user.status === 'banned') {
+    if (!user || user.status === 'banned' || user.status === 'deleted') {
       return failure(res, { message: 'Invalid session', statusCode: 401 });
     }
     req.user = user;

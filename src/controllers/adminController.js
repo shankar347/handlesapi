@@ -13,9 +13,14 @@ const {
   updateSettings,
   isEligible,
   daysUntil,
+  ensurePlatform,
 } = require('../services/platformService');
 const { BOT_EMAIL } = require('../services/botService');
-const { sendToAll, getFirebaseStatus } = require('../services/pushService');
+const { sendToUserIds, getFirebaseStatus } = require('../services/pushService');
+const { parsePaging, pagingMeta, escapeRegex } = require('../utils/paginate');
+const { grantTrial, adminGrantPlan } = require('../services/subscriptionService');
+const bcrypt = require('bcryptjs');
+const mongoose = require('mongoose');
 const AppNotification = require('../models/AppNotification');
 const { emitToUser } = require('../services/ioHub');
 
@@ -160,9 +165,97 @@ const summary = async (req, res, next) => {
   }
 };
 
+const normalizePhone = (raw, dialCode = '+91') => {
+  const trimmed = String(raw || '').trim();
+  const digits = trimmed.replace(/\D/g, '');
+  if (!digits) return null;
+  const dialDigits = String(dialCode || '+91').replace(/\D/g, '') || '91';
+  if (trimmed.startsWith('+') && digits.length >= 8) return `+${digits}`;
+  if (digits.startsWith(dialDigits) && digits.length - dialDigits.length >= 6) return `+${digits}`;
+  if (digits.length >= 6 && digits.length <= 15) return `+${dialDigits}${digits}`;
+  return null;
+};
+
+const presentAdminUser = (req, user, profile) => {
+  const facePhoto = profile?.facePhotoUrl
+    ? absoluteUpload(req, profile.facePhotoUrl)
+    : profile?.photos?.[0]
+      ? absoluteUpload(req, profile.photos[0])
+      : '';
+  return {
+    id: String(user._id),
+    email: user.email,
+    name: profile?.name || '',
+    city: profile?.city || '',
+    gender: profile?.gender || '',
+    createdAt: user.createdAt,
+    emailVerified: user.emailVerified,
+    onboardingComplete: user.onboardingComplete,
+    homeReachedAt: user.homeReachedAt,
+    faceVerified: Boolean(profile?.faceVerified),
+    faceSkipped: Boolean(profile?.faceSkipped),
+    facePhotoUrl: facePhoto,
+    photos: (profile?.photos || []).map((photo) => absoluteUpload(req, photo)),
+    status: user.status,
+    phone: user.phone || '',
+  };
+};
+
 const listUsers = async (req, res, next) => {
   try {
-    const users = await User.find(memberQuery).sort({ createdAt: -1 }).limit(200).lean();
+    const { page, limit, skip } = parsePaging(req.query);
+    const filter = { ...memberQuery, status: { $ne: 'deleted' } };
+    const q = String(req.query.q || '').trim();
+    if (q) {
+      const regex = new RegExp(escapeRegex(q), 'i');
+      const named = await Profile.find({ name: regex }).select('userId').lean();
+      filter.$or = [
+        { email: regex },
+        { phone: regex },
+        { _id: { $in: named.map((row) => row.userId) } },
+      ];
+    }
+    const genderFilter = String(req.query.gender || '').trim();
+    if (genderFilter && genderFilter.toLowerCase() !== 'all') {
+      const genderRe = new RegExp(`^${escapeRegex(genderFilter)}$`, 'i');
+      const gendered = await Profile.find({ gender: genderRe }).select('userId').lean();
+      const genderIds = gendered.map((row) => row.userId);
+      if (filter.$or) {
+        filter.$and = [{ $or: filter.$or }, { _id: { $in: genderIds } }];
+        delete filter.$or;
+      } else if (filter._id?.$in) {
+        const allow = new Set(genderIds.map(String));
+        filter._id = { $in: filter._id.$in.filter((id) => allow.has(String(id))) };
+      } else {
+        filter._id = { $in: genderIds };
+      }
+    }
+
+    if (String(req.query.hasFace || '') === '1') {
+      const withFace = await Profile.find({
+        $or: [
+          { faceVerified: true },
+          { facePhotoUrl: { $nin: [null, ''] } },
+          { 'photos.0': { $exists: true, $nin: [null, ''] } },
+        ],
+      })
+        .select('userId')
+        .lean();
+      const faceIds = withFace.map((row) => row.userId);
+      filter._id = filter._id ? { $in: faceIds } : { $in: faceIds };
+      if (filter.$or) {
+        filter.$and = [{ $or: filter.$or }, { _id: { $in: faceIds } }];
+        delete filter.$or;
+        delete filter._id;
+      }
+    }
+
+    const total = await User.countDocuments(filter);
+    const users = await User.find(filter)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean();
     const ids = users.map((user) => user._id);
     const profiles = await Profile.find({ userId: { $in: ids } })
       .select('userId name faceVerified faceSkipped facePhotoUrl photos city gender birthday')
@@ -170,29 +263,58 @@ const listUsers = async (req, res, next) => {
     const byUser = new Map(profiles.map((profile) => [String(profile.userId), profile]));
     return success(res, {
       message: 'Users loaded',
+      pagination: pagingMeta(page, limit, total),
       data: {
-        users: users.map((user) => {
+        users: users.map((user) => presentAdminUser(req, user, byUser.get(String(user._id)))),
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const REASON_LABELS = {
+  found_someone: 'Found someone',
+  not_meeting_people: 'Not meeting people they like',
+  too_many_notifications: 'Too many notifications',
+  privacy: 'Privacy concerns',
+  taking_break: 'Taking a break',
+  other: 'Other',
+};
+
+const listDeletedAccounts = async (req, res, next) => {
+  try {
+    const { page, limit, skip } = parsePaging(req.query);
+    const filter = { ...memberQuery, status: 'deleted' };
+    const total = await User.countDocuments(filter);
+    const users = await User.find(filter)
+      .sort({ deletedAt: -1, updatedAt: -1 })
+      .skip(skip)
+      .limit(limit)
+      .lean();
+    const ids = users.map((user) => user._id);
+    const profiles = await Profile.find({ userId: { $in: ids } })
+      .select('userId name city gender')
+      .lean();
+    const byUser = new Map(profiles.map((profile) => [String(profile.userId), profile]));
+    return success(res, {
+      message: 'Deleted accounts loaded',
+      pagination: pagingMeta(page, limit, total),
+      data: {
+        accounts: users.map((user) => {
           const profile = byUser.get(String(user._id));
-          const facePhoto = profile?.facePhotoUrl
-            ? absoluteUpload(req, profile.facePhotoUrl)
-            : profile?.photos?.[0]
-              ? absoluteUpload(req, profile.photos[0])
-              : '';
           return {
             id: String(user._id),
-            email: user.email,
+            email: user.email || '',
+            phone: user.phone || '',
             name: profile?.name || '',
             city: profile?.city || '',
             gender: profile?.gender || '',
+            reason: user.deletionReason || '',
+            reasonLabel: REASON_LABELS[user.deletionReason] || user.deletionReason || '—',
+            note: user.deletionNote || '',
+            deletedAt: user.deletedAt || user.updatedAt,
             createdAt: user.createdAt,
-            emailVerified: user.emailVerified,
-            onboardingComplete: user.onboardingComplete,
-            homeReachedAt: user.homeReachedAt,
-            faceVerified: Boolean(profile?.faceVerified),
-            faceSkipped: Boolean(profile?.faceSkipped),
-            facePhotoUrl: facePhoto,
-            photos: (profile?.photos || []).map((photo) => absoluteUpload(req, photo)),
-            status: user.status,
           };
         }),
       },
@@ -260,6 +382,11 @@ const userDetail = async (req, res, next) => {
           trialExpiresAt: trial?.expiresAt || null,
           matchCount,
           accountStatus: user.status,
+          phone: user.phone || '',
+          deletionReason: user.deletionReason || '',
+          deletionReasonLabel: REASON_LABELS[user.deletionReason] || user.deletionReason || '',
+          deletionNote: user.deletionNote || '',
+          deletedAt: user.deletedAt || null,
           payments: payments.map((payment) => ({
             id: String(payment._id),
             planId: payment.planId,
@@ -297,12 +424,58 @@ const broadcastPush = async (req, res, next) => {
       });
     }
 
-    const members = await User.find(memberQuery).select('_id').lean();
-    const result = await sendToAll({
-      title,
-      body,
-      data: { type: 'admin_broadcast', route: 'Notifications' },
-    });
+    const audience = String(req.body?.audience || 'all').trim().toLowerCase();
+    const genderRaw = Array.isArray(req.body?.genders)
+      ? req.body.genders
+      : req.body?.gender
+        ? [req.body.gender]
+        : [];
+    const genders = genderRaw.map((g) => String(g || '').trim()).filter(Boolean);
+    const userIdsRaw = Array.isArray(req.body?.userIds) ? req.body.userIds : [];
+
+    let members = [];
+    if (audience === 'users') {
+      const ids = userIdsRaw.map((id) => String(id || '')).filter(Boolean);
+      if (!ids.length) {
+        return failure(res, { message: 'Select at least one member', statusCode: 400 });
+      }
+      members = await User.find({
+        ...memberQuery,
+        status: { $ne: 'deleted' },
+        _id: { $in: ids },
+      })
+        .select('_id')
+        .lean();
+    } else if (audience === 'gender') {
+      if (!genders.length) {
+        return failure(res, { message: 'Select at least one gender', statusCode: 400 });
+      }
+      const profiles = await Profile.find({
+        $or: genders.map((g) => ({ gender: new RegExp(`^${escapeRegex(g)}$`, 'i') })),
+      })
+        .select('userId')
+        .lean();
+      members = await User.find({
+        ...memberQuery,
+        status: { $ne: 'deleted' },
+        _id: { $in: profiles.map((row) => row.userId) },
+      })
+        .select('_id')
+        .lean();
+    } else {
+      members = await User.find({ ...memberQuery, status: { $ne: 'deleted' } })
+        .select('_id')
+        .lean();
+    }
+
+    const result = await sendToUserIds(
+      members.map((user) => user._id),
+      {
+        title,
+        body,
+        data: { type: 'admin_broadcast', route: 'Notifications' },
+      },
+    );
 
     // Also store an in-app alert for each member (best-effort, capped).
     const stamp = Date.now();
@@ -343,12 +516,15 @@ const broadcastPush = async (req, res, next) => {
 
 const listSubscriptions = async (req, res, next) => {
   try {
-    const rows = await Subscription.find().sort({ expiresAt: 1 }).limit(200).lean();
+    const { page, limit, skip } = parsePaging(req.query);
+    const total = await Subscription.countDocuments();
+    const rows = await Subscription.find().sort({ expiresAt: 1 }).skip(skip).limit(limit).lean();
     const ids = rows.map((row) => row.userId);
     const users = await User.find({ _id: { $in: ids } }).select('email').lean();
     const byId = new Map(users.map((user) => [String(user._id), user.email]));
     return success(res, {
       message: 'Subscriptions loaded',
+      pagination: pagingMeta(page, limit, total),
       data: {
         subscriptions: rows.map((row) => ({
           id: String(row._id),
@@ -370,9 +546,12 @@ const listSubscriptions = async (req, res, next) => {
 
 const listMatches = async (req, res, next) => {
   try {
-    const matches = await Match.find().sort({ createdAt: -1 }).limit(100).lean();
+    const { page, limit, skip } = parsePaging(req.query);
+    const total = await Match.countDocuments();
+    const matches = await Match.find().sort({ createdAt: -1 }).skip(skip).limit(limit).lean();
     return success(res, {
       message: 'Matches loaded',
+      pagination: pagingMeta(page, limit, total),
       data: {
         matches: matches.map((match) => ({
           id: String(match._id),
@@ -399,12 +578,137 @@ const patchSettings = async (req, res, next) => {
   }
 };
 
+const grantPackage = async (req, res, next) => {
+  try {
+    const userId = req.params.id;
+    if (!mongoose.Types.ObjectId.isValid(userId)) {
+      return failure(res, { message: 'Invalid user', statusCode: 400 });
+    }
+    const planId = String(req.body?.planId || '').trim();
+    if (!planId) {
+      return failure(res, { message: 'Select a package duration (plan ID)', statusCode: 400 });
+    }
+    const user = await User.findOne({
+      _id: userId,
+      ...memberQuery,
+      status: { $ne: 'deleted' },
+    });
+    if (!user) return failure(res, { message: 'User not found', statusCode: 404 });
+    const result = await adminGrantPlan(user._id, planId);
+    return success(res, {
+      message: `Package granted to ${user.email || user.phone}`,
+      data: {
+        subscription: result.subscription,
+        payment: result.payment,
+        boostCredits: result.boostCredits,
+      },
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return failure(res, { message: error.message, statusCode: error.statusCode });
+    }
+    return next(error);
+  }
+};
+
+const onboardUser = async (req, res, next) => {
+  try {
+    const {
+      email,
+      password,
+      phone,
+      dialCode,
+      name,
+      city,
+      gender,
+      planId,
+      completeOnboarding,
+    } = req.body || {};
+
+    const normalizedPhone = normalizePhone(phone, dialCode);
+    if (!normalizedPhone) {
+      return failure(res, { message: 'A valid phone number is required', statusCode: 400 });
+    }
+    if (!password || String(password).length < 6) {
+      return failure(res, { message: 'Password (min 6 chars) is required', statusCode: 400 });
+    }
+
+    const phoneTaken = await User.findOne({ phone: normalizedPhone });
+    if (phoneTaken) {
+      return failure(res, { message: 'Phone number already registered', statusCode: 409 });
+    }
+
+    let emailNorm = null;
+    if (email != null && String(email).trim() !== '') {
+      emailNorm = String(email).toLowerCase().trim();
+      if (!emailNorm.includes('@')) {
+        return failure(res, { message: 'Valid email is required when provided', statusCode: 400 });
+      }
+      const existingEmail = await User.findOne({ email: emailNorm });
+      if (existingEmail) {
+        return failure(res, { message: 'Email already registered', statusCode: 409 });
+      }
+    }
+
+    await ensurePlatform();
+    const passwordHash = await bcrypt.hash(String(password), 10);
+    const finishOnboarding = Boolean(completeOnboarding);
+    const createPayload = {
+      passwordHash,
+      phone: normalizedPhone,
+      phoneVerified: true,
+      emailVerified: Boolean(emailNorm),
+      onboardingComplete: finishOnboarding,
+      homeReachedAt: finishOnboarding ? new Date() : null,
+    };
+    if (emailNorm) createPayload.email = emailNorm;
+
+    const user = await User.create(createPayload);
+    await Profile.create({
+      userId: user._id,
+      name: String(name || '').trim(),
+      city: String(city || '').trim(),
+      gender: String(gender || '').trim(),
+    });
+    await grantTrial(user._id);
+
+    let granted = null;
+    if (planId) {
+      granted = await adminGrantPlan(user._id, String(planId).trim());
+    }
+
+    return success(res, {
+      message: finishOnboarding
+        ? 'Member created and marked onboarded'
+        : 'Member created. They can finish onboarding in the app.',
+      statusCode: 201,
+      data: {
+        user: {
+          id: String(user._id),
+          email: user.email || '',
+          phone: user.phone,
+          onboardingComplete: user.onboardingComplete,
+        },
+        subscription: granted?.subscription || null,
+      },
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return failure(res, { message: error.message, statusCode: error.statusCode });
+    }
+    return next(error);
+  }
+};
+
 module.exports = {
   summary,
   listUsers,
+  listDeletedAccounts,
   userDetail,
   listSubscriptions,
   listMatches,
   patchSettings,
   broadcastPush,
+  grantPackage,
+  onboardUser,
 };
