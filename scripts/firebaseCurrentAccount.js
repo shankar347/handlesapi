@@ -1,12 +1,12 @@
 /**
- * Uses the existing Firebase CLI login (sivaaadi96@gmail.com) to inspect
+ * Uses the existing Firebase CLI login (thehandlesapp2026@gmail.com) to inspect
  * the active project and download Android config. Does not print tokens.
  */
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const PROJECT = 'handles-dating-app';
+const PROJECT = 'handles-50f24';
 const PACKAGE = 'com.hingeapp';
 const CONFIG = path.join(os.homedir(), '.config', 'configstore', 'firebase-tools.json');
 const OUT_GS = path.join(
@@ -120,7 +120,7 @@ const main = async () => {
   summary.enableOauth = (await enable('oauth2.googleapis.com')).status;
   summary.enableIam = (await enable('iam.googleapis.com')).status;
 
-  const NUMBER = '341392060400';
+  const NUMBER = '232174441020';
   const initAttempts = [];
   const tries = [
     [

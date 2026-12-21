@@ -10,6 +10,10 @@ const { notifyOnce } = require('../services/notificationService');
 const { ensurePlatform } = require('../services/platformService');
 const { grantTrial } = require('../services/subscriptionService');
 const { entitlementFor } = require('../services/likeService');
+const {
+  GOOGLE_ACCOUNT_NOT_FOUND,
+  googleSignInIntent,
+} = require('../utils/googleSignInIntent');
 
 const normalizePhone = (raw, dialCode = '+91') => {
   const trimmed = String(raw || '').trim();
@@ -301,6 +305,9 @@ const loginGoogle = async (req, res, next) => {
 
     let created = false;
     if (!user) {
+      if (googleSignInIntent(req.body?.mode) !== 'signup') {
+        return failure(res, GOOGLE_ACCOUNT_NOT_FOUND);
+      }
       await ensurePlatform();
       user = await User.create({
         email: emailNorm,
