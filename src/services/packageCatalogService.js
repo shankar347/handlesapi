@@ -38,15 +38,34 @@ const parseQuota = (value, fallback = -1) => {
   return Math.max(-1, Math.round(n));
 };
 
+const clampDiscount = (value) => Math.max(0, Math.min(99, Math.round(Number(value) || 0)));
+
+/** List price stays on the package; charged price is after the sale discount. */
+const salePriceFrom = (price, discountPercent) => {
+  const original = Math.max(1, Math.round(Number(price) || 0));
+  const discount = clampDiscount(discountPercent);
+  if (!discount) return original;
+  return Math.max(1, Math.round((original * (100 - discount)) / 100));
+};
+
+const pricedDuration = (duration) => {
+  const originalPrice = Math.max(1, Math.round(Number(duration?.price) || 0));
+  const discountPercent = clampDiscount(duration?.discountPercent);
+  const price = salePriceFrom(originalPrice, discountPercent);
+  return { originalPrice, discountPercent, price, salePrice: price };
+};
+
 const toPurchasablePlan = (pkg, duration) => {
   if (!pkg || !duration) return null;
+  const priced = pricedDuration(duration);
   return {
     id: duration.planId,
     kind: pkg.kind,
     tier: pkg.slug,
     packageId: String(pkg._id),
     name: pkg.name,
-    price: Number(duration.price),
+    price: priced.price,
+    originalPrice: priced.originalPrice,
     days: defaultDays(duration.duration, duration.days),
     period: duration.periodLabel || defaultPeriodLabel(duration.duration),
     allowsLikes: pkg.kind === 'subscription',
@@ -59,7 +78,7 @@ const toPurchasablePlan = (pkg, duration) => {
       .sort((a, b) => (a.order || 0) - (b.order || 0))
       .map((f) => f.label),
     boostCount: pkg.kind === 'boost' ? Math.max(1, Number(pkg.boostCount) || 1) : 0,
-    discountPercent: Number(duration.discountPercent) || 0,
+    discountPercent: priced.discountPercent,
     displayOrder: Number(pkg.displayOrder) || 0,
     status: pkg.status,
     durationActive: duration.active !== false,
@@ -296,7 +315,7 @@ const normalizeDurations = (durations = [], kind = 'subscription') => {
         planId,
         price: Math.round(price),
         days: defaultDays(duration, row.days),
-        discountPercent: Math.max(0, Math.min(100, Math.round(Number(row.discountPercent) || 0))),
+        discountPercent: clampDiscount(row.discountPercent),
         periodLabel: String(row.periodLabel || defaultPeriodLabel(duration)).trim(),
         active: row.active !== false,
         likeLimit: parseQuota(row.likeLimit, -1),
@@ -362,7 +381,16 @@ const presentAdminPackage = (pkg) => {
     lightOnDark: Boolean(pkg.lightOnDark),
     boostCount: pkg.boostCount || 0,
     features: pkg.features || [],
-    durations: pkg.durations || [],
+    durations: (pkg.durations || []).map((d) => {
+      const priced = pricedDuration(d);
+      return {
+        ...((d && typeof d.toObject === 'function' ? d.toObject() : d) || {}),
+        price: priced.originalPrice,
+        originalPrice: priced.originalPrice,
+        salePrice: priced.salePrice,
+        discountPercent: priced.discountPercent,
+      };
+    }),
     durationCount: (pkg.durations || []).length,
     activeDurationCount: activeDurations,
     createdAt: pkg.createdAt,
@@ -398,24 +426,29 @@ const presentMobilePackage = (pkg) => ({
     })),
   durations: (pkg.durations || [])
     .filter((d) => d.active !== false)
-    .map((d) => ({
-      id: d.duration,
-      planId: d.planId,
-      price: d.price,
-      days: defaultDays(d.duration, d.days),
-      discountPercent: Number(d.discountPercent) || 0,
-      period: d.periodLabel || defaultPeriodLabel(d.duration),
-      likeLimit: parseQuota(d.likeLimit, -1),
-      greetingLimit: parseQuota(d.greetingLimit, -1),
-      label:
-        d.duration === 'week'
-          ? 'Weekly'
-          : d.duration === 'year'
-            ? 'Yearly'
-            : d.duration === 'once'
-              ? 'One-time'
-              : 'Monthly',
-    })),
+    .map((d) => {
+      const priced = pricedDuration(d);
+      return {
+        id: d.duration,
+        planId: d.planId,
+        price: priced.price,
+        originalPrice: priced.originalPrice,
+        salePrice: priced.salePrice,
+        days: defaultDays(d.duration, d.days),
+        discountPercent: priced.discountPercent,
+        period: d.periodLabel || defaultPeriodLabel(d.duration),
+        likeLimit: parseQuota(d.likeLimit, -1),
+        greetingLimit: parseQuota(d.greetingLimit, -1),
+        label:
+          d.duration === 'week'
+            ? 'Weekly'
+            : d.duration === 'year'
+              ? 'Yearly'
+              : d.duration === 'once'
+                ? 'One-time'
+                : 'Monthly',
+      };
+    }),
 });
 
 /** Flat legacy plan rows for older clients / getMine.plans */
@@ -770,5 +803,8 @@ module.exports = {
   presentAdminPackage,
   slugify,
   parseQuota,
+  clampDiscount,
+  salePriceFrom,
+  pricedDuration,
   DURATION_DAYS,
 };

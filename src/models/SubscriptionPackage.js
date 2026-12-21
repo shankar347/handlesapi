@@ -21,7 +21,7 @@ const durationSchema = new mongoose.Schema(
     planId: { type: String, required: true, trim: true },
     price: { type: Number, required: true, min: 1 },
     days: { type: Number, default: 0, min: 0 },
-    discountPercent: { type: Number, default: 0, min: 0, max: 100 },
+    discountPercent: { type: Number, default: 0, min: 0, max: 99 },
     periodLabel: { type: String, default: '' },
     active: { type: Boolean, default: true },
     // -1 = unlimited for this billing window; 0 = none; >0 = cap

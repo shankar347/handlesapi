@@ -232,6 +232,12 @@ const login = async (req, res, next) => {
         data: { code: 'ACCOUNT_CLOSED' },
       });
     }
+    if (!user.passwordHash) {
+      return failure(res, {
+        message: 'This account uses Google. Continue with Google to sign in.',
+        statusCode: 401,
+      });
+    }
     const ok = await bcrypt.compare(String(password), user.passwordHash);
     if (!ok) {
       return failure(res, { message: 'Invalid credentials', statusCode: 401 });
@@ -243,6 +249,110 @@ const login = async (req, res, next) => {
     return success(res, {
       message: 'Logged in',
       data: { token, user: publicUser(user, profile, entitlement) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const verifyGoogleIdToken = async (idToken) => {
+  // eslint-disable-next-line global-require
+  const { OAuth2Client } = require('google-auth-library');
+  const audiences = [
+    process.env.GOOGLE_CLIENT_ID,
+    process.env.GOOGLE_ANDROID_CLIENT_ID,
+    process.env.GOOGLE_IOS_CLIENT_ID,
+  ]
+    .map((value) => String(value || '').trim())
+    .filter(Boolean);
+  const client = new OAuth2Client(audiences[0] || undefined);
+  const ticket = await client.verifyIdToken({
+    idToken: String(idToken || ''),
+    audience: audiences.length ? audiences : undefined,
+  });
+  return ticket.getPayload() || {};
+};
+
+const loginGoogle = async (req, res, next) => {
+  try {
+    const idToken = String(req.body?.idToken || '').trim();
+    if (!idToken) {
+      return failure(res, { message: 'Google id token is required', statusCode: 400 });
+    }
+
+    let payload;
+    try {
+      payload = await verifyGoogleIdToken(idToken);
+    } catch (error) {
+      return failure(res, {
+        message: error?.message || 'Google sign-in could not be verified',
+        statusCode: 401,
+      });
+    }
+
+    const googleId = String(payload.sub || '').trim();
+    const emailNorm = String(payload.email || '').toLowerCase().trim();
+    if (!googleId || !emailNorm) {
+      return failure(res, { message: 'Google did not return an email', statusCode: 400 });
+    }
+
+    let user = await User.findOne({ googleId });
+    if (!user) user = await User.findOne({ email: emailNorm });
+
+    let created = false;
+    if (!user) {
+      await ensurePlatform();
+      user = await User.create({
+        email: emailNorm,
+        googleId,
+        emailVerified: Boolean(payload.email_verified),
+        passwordHash: await bcrypt.hash(`google:${googleId}:${Date.now()}`, 10),
+      });
+      await Profile.create({
+        userId: user._id,
+        name: String(payload.name || '').trim(),
+      });
+      created = true;
+      await grantTrial(user._id);
+      await notifyOnce(user._id, {
+        dedupeKey: `welcome:${user._id}`,
+        type: 'welcome',
+        title: 'Welcome to Handles 👋',
+        body: 'Glad you’re here. Finish your profile and we’ll help you meet people nearby.',
+        data: { route: 'Discover' },
+      });
+      setImmediate(() => {
+        try {
+          // eslint-disable-next-line global-require
+          const { onboardNewUser } = require('../services/botService');
+          onboardNewUser(user._id, req.app.get('io'));
+        } catch (error) {
+          // eslint-disable-next-line no-console
+          console.warn('Onboard bot failed', error.message);
+        }
+      });
+    } else {
+      if (user.status === 'deleted' || user.status === 'banned') {
+        return failure(res, {
+          message: 'This account was closed. Contact support if this is a mistake.',
+          statusCode: 403,
+          data: { code: 'ACCOUNT_CLOSED' },
+        });
+      }
+      user.googleId = googleId;
+      if (payload.email_verified) user.emailVerified = true;
+      if (!user.email) user.email = emailNorm;
+      await user.save();
+    }
+
+    await ensurePlatform();
+    const profile = await Profile.findOne({ userId: user._id });
+    const entitlement = await entitlementFor(user._id);
+    const token = signToken(user);
+    return success(res, {
+      message: created ? 'Account created' : 'Logged in',
+      statusCode: created ? 201 : 200,
+      data: { token, user: publicUser(user, profile, entitlement), created },
     });
   } catch (error) {
     return next(error);
@@ -563,6 +673,7 @@ const verifyPhoneOtp = async (req, res, next) => {
 module.exports = {
   register,
   login,
+  loginGoogle,
   me,
   verifyEmail,
   resendVerification,

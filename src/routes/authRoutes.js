@@ -2,6 +2,7 @@ const express = require('express');
 const {
   register,
   login,
+  loginGoogle,
   me,
   verifyEmail,
   resendVerification,
@@ -20,6 +21,7 @@ router.post('/register', register);
 router.post('/check-email', checkEmail);
 router.post('/check-phone', checkPhone);
 router.post('/login', login);
+router.post('/google', loginGoogle);
 router.post('/phone/send-otp', sendPhoneOtp);
 router.post('/phone/verify-otp', verifyPhoneOtp);
 router.get('/me', requireAuth, me);

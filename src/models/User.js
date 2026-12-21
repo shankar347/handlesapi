@@ -8,7 +8,8 @@ const userSchema = new mongoose.Schema(
       trim: true,
       // Unique only when a real string is set — see partial indexes below.
     },
-    passwordHash: { type: String, required: true },
+    passwordHash: { type: String, required: false },
+    googleId: { type: String, default: null, index: true },
     phone: {
       type: String,
       trim: true,
