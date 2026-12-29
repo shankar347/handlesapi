@@ -6,7 +6,7 @@ const { success, failure } = require('../utils/apiResponse');
 const { JWT_SECRET } = require('../middleware/auth');
 const { issueEmailCode, codeMatches } = require('../services/emailService');
 const { issuePhoneCode, phoneCodeMatches } = require('../services/smsService');
-const { notifyOnce } = require('../services/notificationService');
+const { notifyOnce, scheduleNotifyOnce } = require('../services/notificationService');
 const { ensurePlatform } = require('../services/platformService');
 const { grantTrial } = require('../services/subscriptionService');
 const { entitlementFor } = require('../services/likeService');
@@ -147,7 +147,7 @@ const register = async (req, res, next) => {
     }
 
     await grantTrial(user._id);
-    await notifyOnce(user._id, {
+    await scheduleNotifyOnce(user._id, {
       dedupeKey: `welcome:${user._id}`,
       type: 'welcome',
       title: 'Welcome to Handles 👋',
@@ -321,7 +321,7 @@ const loginGoogle = async (req, res, next) => {
       });
       created = true;
       await grantTrial(user._id);
-      await notifyOnce(user._id, {
+      await scheduleNotifyOnce(user._id, {
         dedupeKey: `welcome:${user._id}`,
         type: 'welcome',
         title: 'Welcome to Handles 👋',

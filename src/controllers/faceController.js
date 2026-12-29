@@ -4,7 +4,7 @@ const Profile = require('../models/Profile');
 const FaceAttempt = require('../models/FaceAttempt');
 const { analyzeFace } = require('../services/faceDetect');
 const { uploadFacePhotoBuffer } = require('../services/profileMediaService');
-const { notifyOnce } = require('../services/notificationService');
+const { notifyOnce, notifyInOrder } = require('../services/notificationService');
 const { getSettings } = require('../services/platformService');
 const { success, failure } = require('../utils/apiResponse');
 
@@ -73,22 +73,24 @@ const verifyFace = async (req, res, next) => {
           route: 'Profile',
           actions: [{ id: 'VIEW_PROFILE', label: 'View Profile' }],
         });
-        await notifyOnce(req.user._id, {
-          dedupeKey: `face-success:${req.user._id}`,
-          type: verified.type,
-          title: verified.title,
-          body: verified.body,
-          imageUrl: verified.imageUrl,
-          actions: verified.actions,
-          data: verified.data,
-        });
-        await notifyOnce(req.user._id, {
-          dedupeKey: `free-likes-granted:${req.user._id}`,
-          type: 'free_likes',
-          title: `You have ${freeLikeLimit} free likes available`,
-          body: `You have ${freeLikeLimit} free likes available.`,
-          data: { route: 'Discover' },
-        });
+        await notifyInOrder(req.user._id, [
+          {
+            dedupeKey: `face-success:${req.user._id}`,
+            type: verified.type,
+            title: verified.title,
+            body: verified.body,
+            imageUrl: verified.imageUrl,
+            actions: verified.actions,
+            data: verified.data,
+          },
+          {
+            dedupeKey: `free-likes-granted:${req.user._id}`,
+            type: 'free_likes',
+            title: `You have ${freeLikeLimit} free likes available`,
+            body: `You have ${freeLikeLimit} free likes available.`,
+            data: { route: 'Discover' },
+          },
+        ]);
       } catch (notifyError) {
         // eslint-disable-next-line no-console
         console.warn('Face scan notify failed', notifyError?.message);
@@ -182,22 +184,24 @@ const verifyFace = async (req, res, next) => {
         route: 'Profile',
         actions: [{ id: 'VIEW_PROFILE', label: 'View Profile' }],
       });
-      await notifyOnce(req.user._id, {
-        dedupeKey: `face-success:${req.user._id}`,
-        type: verified.type,
-        title: verified.title,
-        body: verified.body,
-        imageUrl: verified.imageUrl,
-        actions: verified.actions,
-        data: verified.data,
-      });
-      await notifyOnce(req.user._id, {
-        dedupeKey: `free-likes-granted:${req.user._id}`,
-        type: 'free_likes',
-        title: `You have ${freeLikeLimit} free likes available`,
-        body: `You have ${freeLikeLimit} free likes available.`,
-        data: { route: 'Discover' },
-      });
+      await notifyInOrder(req.user._id, [
+        {
+          dedupeKey: `face-success:${req.user._id}`,
+          type: verified.type,
+          title: verified.title,
+          body: verified.body,
+          imageUrl: verified.imageUrl,
+          actions: verified.actions,
+          data: verified.data,
+        },
+        {
+          dedupeKey: `free-likes-granted:${req.user._id}`,
+          type: 'free_likes',
+          title: `You have ${freeLikeLimit} free likes available`,
+          body: `You have ${freeLikeLimit} free likes available.`,
+          data: { route: 'Discover' },
+        },
+      ]);
     } catch (notifyError) {
       // Verification must succeed even if push/inbox fails.
       // eslint-disable-next-line no-console

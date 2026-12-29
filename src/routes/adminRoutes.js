@@ -22,6 +22,12 @@ const {
   removePackage,
   listPayments,
 } = require('../controllers/adminPackageController');
+const {
+  listCoupons,
+  createCoupon,
+  updateCoupon,
+  deleteCoupon,
+} = require('../controllers/adminCouponController');
 
 const router = express.Router();
 
@@ -45,5 +51,9 @@ router.put('/subscription-packages/:id', updatePackage);
 router.patch('/subscription-packages/:id/status', patchPackageStatus);
 router.delete('/subscription-packages/:id', removePackage);
 router.get('/payments', listPayments);
+router.get('/coupons', listCoupons);
+router.post('/coupons', createCoupon);
+router.put('/coupons/:id', updateCoupon);
+router.delete('/coupons/:id', deleteCoupon);
 
 module.exports = router;

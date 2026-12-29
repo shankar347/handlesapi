@@ -2,7 +2,7 @@ const Payment = require('../models/Payment');
 const Profile = require('../models/Profile');
 const Subscription = require('../models/Subscription');
 const Like = require('../models/Like');
-const { notifyOnce } = require('./notificationService');
+const { notifyOnce, notifyInOrder } = require('./notificationService');
 const {
   getSettings,
   currentSubscription,
@@ -49,6 +49,10 @@ const markPaymentPaid = async (userId, plan, paymentMeta = {}) => {
       userId,
       planId: plan.id,
       amount: plan.price,
+      originalAmount: paymentMeta.originalAmount || plan.price,
+      discountAmount: paymentMeta.discountAmount || 0,
+      couponCode: paymentMeta.coupon?.code || '',
+      couponId: paymentMeta.coupon?._id || null,
       currency: 'INR',
       status: 'paid',
       provider: paymentMeta.provider || 'internal',
@@ -56,6 +60,24 @@ const markPaymentPaid = async (userId, plan, paymentMeta = {}) => {
       razorpayPaymentId: paymentMeta.razorpayPaymentId || '',
       razorpaySignature: paymentMeta.razorpaySignature || '',
     });
+  }
+  if (payment?.couponId) {
+    const CouponRedemption = require('../models/CouponRedemption');
+    const already = await CouponRedemption.findOne({ paymentId: payment._id }).lean();
+    if (!already) {
+      const Coupon = require('../models/Coupon');
+      const coupon = paymentMeta.coupon || (await Coupon.findById(payment.couponId));
+      if (coupon) {
+        const { redeemCoupon } = require('./couponService');
+        await redeemCoupon({
+          coupon,
+          userId,
+          paymentId: payment._id,
+          planId: plan.id,
+          discountAmount: payment.discountAmount || paymentMeta.discountAmount || 0,
+        }).catch(() => null);
+      }
+    }
   }
   return payment;
 };
@@ -135,26 +157,28 @@ const activatePaidPlan = async (userId, plan, paymentMeta = {}) => {
     actions: [{ id: 'EXPLORE_PREMIUM', label: 'Explore Premium' }],
     extraData: { planId: plan.id },
   });
-  await notifyOnce(userId, {
-    dedupeKey: `payment:${payment._id}`,
-    type: 'payment_success',
-    title: 'Payment confirmation',
-    body: `${plan.name} · payment successful.`,
-    imageUrl: welcome.imageUrl,
-    actions: welcome.actions,
-    data: { ...welcome.data, type: 'payment_success', planId: plan.id },
-  });
-  await notifyOnce(userId, {
-    dedupeKey: `plan-active:${subscription._id}:${plan.id}:${expiresAt.toISOString()}`,
-    type: welcome.type,
-    title: welcome.title,
-    body: welcome.body,
-    imageUrl: welcome.imageUrl,
-    actions: welcome.actions,
-    data: welcome.data,
-  });
+  const paymentNotes = [
+    {
+      dedupeKey: `payment:${payment._id}`,
+      type: 'payment_success',
+      title: 'Payment confirmation',
+      body: `${plan.name} · payment successful.`,
+      imageUrl: welcome.imageUrl,
+      actions: welcome.actions,
+      data: { ...welcome.data, type: 'payment_success', planId: plan.id },
+    },
+    {
+      dedupeKey: `plan-active:${subscription._id}:${plan.id}:${expiresAt.toISOString()}`,
+      type: welcome.type,
+      title: welcome.title,
+      body: welcome.body,
+      imageUrl: welcome.imageUrl,
+      actions: welcome.actions,
+      data: welcome.data,
+    },
+  ];
   if (hadPaid) {
-    await notifyOnce(userId, {
+    paymentNotes.push({
       dedupeKey: `renewed:${subscription._id}:${expiresAt.toISOString()}`,
       type: 'subscription_renewed',
       title: 'Subscription renewed',
@@ -163,6 +187,7 @@ const activatePaidPlan = async (userId, plan, paymentMeta = {}) => {
       data: { route: 'Subscription', type: 'subscription_renewed' },
     });
   }
+  await notifyInOrder(userId, paymentNotes);
   return { subscription, payment };
 };
 
@@ -219,7 +244,7 @@ const assertCanPurchasePlan = async (userId, plan) => {
 };
 
 /** Dev/internal purchase (no gateway). Prefer Razorpay when keys exist. */
-const purchasePlan = async (userId, planId) => {
+const quoteCheckout = async (userId, planId, couponCode) => {
   const plan = await resolvePlan(planId, { forPurchase: true });
   if (!plan) {
     const error = new Error('Unknown package');
@@ -227,17 +252,33 @@ const purchasePlan = async (userId, planId) => {
     throw error;
   }
   await assertCanPurchasePlan(userId, plan);
-  return activatePaidPlan(userId, plan, { provider: 'internal' });
+  const { applyCouponToPlan } = require('./couponService');
+  return applyCouponToPlan(userId, plan, couponCode);
 };
 
-const createRazorpayOrder = async (userId, planId) => {
-  const plan = await resolvePlan(planId, { forPurchase: true });
-  if (!plan) {
-    const error = new Error('Unknown package');
-    error.statusCode = 400;
-    throw error;
+const purchasePlan = async (userId, planId, extras = {}) => {
+  const quote = await quoteCheckout(userId, planId, extras.couponCode);
+  const result = await activatePaidPlan(userId, quote.plan, {
+    provider: 'internal',
+    coupon: quote.coupon,
+    originalAmount: quote.originalAmount,
+    discountAmount: quote.discountAmount,
+  });
+  return result;
+};
+
+const createRazorpayOrder = async (userId, planId, extras = {}) => {
+  const quote = await quoteCheckout(userId, planId, extras.couponCode);
+  const plan = quote.plan;
+  if (quote.payable <= 0) {
+    const paid = await activatePaidPlan(userId, plan, {
+      provider: 'coupon',
+      coupon: quote.coupon,
+      originalAmount: quote.originalAmount,
+      discountAmount: quote.discountAmount,
+    });
+    return { plan, payment: paid.payment, order: null, freeCheckout: true, subscription: paid.subscription };
   }
-  await assertCanPurchasePlan(userId, plan);
   if (!razorpayService.isConfigured()) {
     const error = new Error(
       'Add RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET to enable checkout. Until then use the test purchase in development.',
@@ -250,14 +291,18 @@ const createRazorpayOrder = async (userId, planId) => {
   const payment = await Payment.create({
     userId,
     planId: plan.id,
-    amount: plan.price,
+    amount: quote.payable,
+    originalAmount: quote.originalAmount,
+    discountAmount: quote.discountAmount,
+    couponCode: quote.coupon?.code || '',
+    couponId: quote.coupon?._id || null,
     currency: 'INR',
     status: 'pending',
     provider: 'razorpay',
   });
 
   const order = await razorpayService.createOrder({
-    amountInr: plan.price,
+    amountInr: quote.payable,
     receipt: `h_${String(payment._id).slice(-10)}`,
     notes: {
       userId: String(userId),
@@ -277,7 +322,10 @@ const createRazorpayOrder = async (userId, planId) => {
       paymentId: String(payment._id),
       planId: plan.id,
       planName: plan.name,
-      amountInr: plan.price,
+      amountInr: quote.payable,
+      originalAmount: quote.originalAmount,
+      discountAmount: quote.discountAmount,
+      couponCode: quote.coupon?.code || '',
       logoUrl: razorpayLogoUrl(),
     },
   };
@@ -377,40 +425,44 @@ const runSubscriptionCycle = async (now = new Date()) => {
         row.status = 'expired';
         await row.save();
       }
-      await notifyOnce(row.userId, {
-        dedupeKey: `expired:${row._id}:${stamp}`,
-        type: 'subscription_expired',
-        title: 'Your subscription has expired',
-        body: trial ? 'Your free trial has expired.' : 'Your subscription has expired.',
-        data: { route: 'Subscription' },
-      });
-      await notifyOnce(row.userId, {
-        dedupeKey: `renew-chat:${row.userId}:${stamp}`,
-        type: 'renew_chat',
-        title: 'Renew your subscription to continue chatting',
-        body: 'Renew your subscription to continue chatting.',
-        data: { route: 'Subscription' },
-      });
+      await notifyInOrder(row.userId, [
+        {
+          dedupeKey: `expired:${row._id}:${stamp}`,
+          type: 'subscription_expired',
+          title: 'Your subscription has expired',
+          body: trial ? 'Your free trial has expired.' : 'Your subscription has expired.',
+          data: { route: 'Subscription' },
+        },
+        {
+          dedupeKey: `renew-chat:${row.userId}:${stamp}`,
+          type: 'renew_chat',
+          title: 'Renew your subscription to continue chatting',
+          body: 'Renew your subscription to continue chatting.',
+          data: { route: 'Subscription' },
+        },
+      ]);
       if (expiredStatus === 'cancelled') {
         // Status stays cancelled; expiry notification still fires once.
       }
       continue;
     }
     if (trial && days === 5) {
-      await notifyOnce(row.userId, {
-        dedupeKey: `trial-soon:${row._id}:${stamp}`,
-        type: 'trial_ending',
-        title: 'Your free trial is about to expire',
-        body: 'Your free trial is about to expire.',
-        data: { route: 'Subscription' },
-      });
-      await notifyOnce(row.userId, {
-        dedupeKey: `trial-5d:${row._id}:${stamp}`,
-        type: 'trial_5_days',
-        title: 'Only 5 days left on your free trial',
-        body: 'Your free trial expires in 5 days.',
-        data: { route: 'Subscription' },
-      });
+      await notifyInOrder(row.userId, [
+        {
+          dedupeKey: `trial-soon:${row._id}:${stamp}`,
+          type: 'trial_ending',
+          title: 'Your free trial is about to expire',
+          body: 'Your free trial is about to expire.',
+          data: { route: 'Subscription' },
+        },
+        {
+          dedupeKey: `trial-5d:${row._id}:${stamp}`,
+          type: 'trial_5_days',
+          title: 'Only 5 days left on your free trial',
+          body: 'Your free trial expires in 5 days.',
+          data: { route: 'Subscription' },
+        },
+      ]);
     }
     if (trial && days === 1) {
       await notifyOnce(row.userId, {

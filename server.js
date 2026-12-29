@@ -6,6 +6,7 @@ const { attachSocket } = require('./src/socket');
 const { initFirebase } = require('./src/services/pushService');
 const { ensurePlatform } = require('./src/services/platformService');
 const { runSubscriptionCycle } = require('./src/services/subscriptionService');
+const { flushScheduledNotifications } = require('./src/services/notificationService');
 const { ensureBotUser } = require('./src/services/botService');
 
 const start = async () => {
@@ -41,6 +42,14 @@ const start = async () => {
   };
   cycle();
   setInterval(cycle, 60 * 1000);
+  const flushScheduled = () => {
+    flushScheduledNotifications().catch((error) => {
+      // eslint-disable-next-line no-console
+      console.warn('Scheduled notification flush failed', error.message);
+    });
+  };
+  flushScheduled();
+  setInterval(flushScheduled, 15 * 1000);
 
   const host = env.host || '0.0.0.0';
   const server = http.createServer(app);

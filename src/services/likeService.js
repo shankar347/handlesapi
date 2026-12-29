@@ -277,20 +277,23 @@ const createLike = async (fromUserId, toUserId, extras = {}) => {
       });
     }
     if (remaining === 0) {
-      await notifyOnce(fromUserId, {
-        dedupeKey: `likes-exhausted:${fromUserId}`,
-        type: 'likes_exhausted',
-        title: 'Your free likes are exhausted',
-        body: 'Your free likes are exhausted.',
-        data: { route: 'Subscription' },
-      });
-      await notifyOnce(fromUserId, {
-        dedupeKey: `likes-upgrade:${fromUserId}`,
-        type: 'likes_upgrade',
-        title: 'Upgrade your package',
-        body: 'Upgrade your package to continue liking profiles.',
-        data: { route: 'Subscription' },
-      });
+      const { notifyInOrder } = require('./notificationService');
+      await notifyInOrder(fromUserId, [
+        {
+          dedupeKey: `likes-exhausted:${fromUserId}`,
+          type: 'likes_exhausted',
+          title: 'Your free likes are exhausted',
+          body: 'Your free likes are exhausted.',
+          data: { route: 'Subscription' },
+        },
+        {
+          dedupeKey: `likes-upgrade:${fromUserId}`,
+          type: 'likes_upgrade',
+          title: 'Upgrade your package',
+          body: 'Upgrade your package to continue liking profiles.',
+          data: { route: 'Subscription' },
+        },
+      ]);
     }
   }
 

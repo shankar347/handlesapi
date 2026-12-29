@@ -20,6 +20,10 @@ const paymentSchema = new mongoose.Schema(
     razorpayOrderId: { type: String, default: '', index: true },
     razorpayPaymentId: { type: String, default: '' },
     razorpaySignature: { type: String, default: '' },
+    originalAmount: { type: Number, default: 0 },
+    discountAmount: { type: Number, default: 0 },
+    couponCode: { type: String, default: '' },
+    couponId: { type: mongoose.Schema.Types.ObjectId, ref: 'Coupon', default: null },
   },
   { timestamps: true },
 );

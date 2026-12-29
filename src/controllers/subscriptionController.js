@@ -128,7 +128,9 @@ const purchase = async (req, res, next) => {
         data: { code: 'USE_RAZORPAY' },
       });
     }
-    const { subscription, payment } = await purchasePlan(req.user._id, req.body?.planId);
+    const { subscription, payment } = await purchasePlan(req.user._id, req.body?.planId, {
+      couponCode: req.body?.couponCode,
+    });
     return success(res, {
       message: 'Payment was successful',
       statusCode: 201,
@@ -139,7 +141,11 @@ const purchase = async (req, res, next) => {
     });
   } catch (error) {
     if (error.statusCode) {
-      return failure(res, { message: error.message, statusCode: error.statusCode });
+      return failure(res, {
+        message: error.message,
+        statusCode: error.statusCode,
+        data: { code: error.code || null },
+      });
     }
     return next(error);
   }
@@ -147,13 +153,38 @@ const purchase = async (req, res, next) => {
 
 const createOrder = async (req, res, next) => {
   try {
-    const { plan, order } = await createRazorpayOrder(req.user._id, req.body?.planId);
+    const created = await createRazorpayOrder(req.user._id, req.body?.planId, {
+      couponCode: req.body?.couponCode,
+    });
+    if (created.freeCheckout) {
+      return success(res, {
+        message: 'Coupon covered this purchase',
+        statusCode: 201,
+        data: {
+          freeCheckout: true,
+          order: null,
+          subscription: created.subscription,
+          payment: created.payment,
+          plan: {
+            id: created.plan.id,
+            name: created.plan.name,
+            price: created.plan.price,
+            days: created.plan.days,
+          },
+        },
+      });
+    }
     return success(res, {
       message: 'Razorpay order created',
       statusCode: 201,
       data: {
-        order,
-        plan: { id: plan.id, name: plan.name, price: plan.price, days: plan.days },
+        order: created.order,
+        plan: {
+          id: created.plan.id,
+          name: created.plan.name,
+          price: created.plan.price,
+          days: created.plan.days,
+        },
       },
     });
   } catch (error) {
