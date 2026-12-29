@@ -72,6 +72,22 @@ const ageFrom = (birthday) => {
   return Math.max(18, Math.floor(ms / (365.25 * 24 * 60 * 60 * 1000)));
 };
 
+const haversineKm = (a, b) => {
+  const lat1 = Number(a?.lat);
+  const lon1 = Number(a?.lng ?? a?.lon);
+  const lat2 = Number(b?.lat);
+  const lon2 = Number(b?.lng ?? b?.lon);
+  if (![lat1, lon1, lat2, lon2].every((n) => Number.isFinite(n))) return null;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.min(1, Math.sqrt(h))));
+};
+
 /** Map preference location score → approximate km for Discover UI (never miles). */
 const distanceKmFromScore = (score) => {
   if (score >= 100) return 2;
@@ -122,6 +138,143 @@ const isBoostedNow = (profile, now = new Date()) => {
   return new Date(profile.boostedUntil).getTime() > now.getTime();
 };
 
+const isAnyPref = (value) => {
+  const t = String(value || '').trim().toLowerCase();
+  return !t || t === 'any' || t === 'preferred' || t === 'everyone';
+};
+
+const samePref = (want, have) =>
+  String(want || '')
+    .trim()
+    .toLowerCase() ===
+  String(have || '')
+    .trim()
+    .toLowerCase();
+
+const normalizeIntention = (value) =>
+  String(value || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/\s*-\s*/g, '-')
+    .trim();
+
+/** Profile is ready to appear in Discover / new-match alerts. */
+const isDiscoverReady = (profile) => {
+  if (!profile) return false;
+  const hasPhoto = (Array.isArray(profile.photos) ? profile.photos : []).some(
+    (item) => String(item || '').trim(),
+  );
+  const hasFace = Boolean(String(profile.facePhotoUrl || '').trim());
+  return Boolean(
+    String(profile.name || '').trim() &&
+      profile.gender &&
+      profile.birthday &&
+      (hasPhoto || hasFace),
+  );
+};
+
+/**
+ * Does `candidate` match the viewer's Discover filters (saved discoverySettings + profile).
+ * Mirrors Discover list rules so “new profile nearby” alerts stay honest.
+ */
+const candidateMatchesDiscovery = (
+  viewerProfile,
+  settings = {},
+  candidate = {},
+  { requireMutual = true, kmBetween = null } = {},
+) => {
+  const hopingToMeet = []
+    .concat(settings.hopingToMeet || [])
+    .flatMap((row) => String(row || '').split(','))
+    .map((row) => row.trim())
+    .filter((row) => row && !['preferred', 'any', 'my preference'].includes(row.toLowerCase()));
+  const genderFilter = String(settings.gender || 'Everyone');
+  const genderWanted = hopingToMeet.length ? hopingToMeet : viewerProfile?.interestedIn;
+  if (!prefersGender(genderWanted, candidate.gender)) return false;
+  const narrowsGender =
+    hopingToMeet.length > 0 ||
+    !['preferred', '', 'Any', 'Everyone', 'everyone'].includes(genderFilter);
+  if (
+    narrowsGender &&
+    hopingToMeet.length === 0 &&
+    !prefersGender([genderFilter], candidate.gender)
+  ) {
+    return false;
+  }
+  if (requireMutual && !prefersGender(candidate.interestedIn, viewerProfile?.gender)) {
+    return false;
+  }
+
+  const ageMin = settings.ageMin != null ? Number(settings.ageMin) : null;
+  const ageMax = settings.ageMax != null ? Number(settings.ageMax) : null;
+  const age = ageFrom(candidate.birthday);
+  if (
+    Number.isFinite(ageMin) &&
+    Number.isFinite(ageMax) &&
+    age != null &&
+    (age < ageMin || age > ageMax)
+  ) {
+    return false;
+  }
+
+  const intention = String(settings.intention || 'Any');
+  if (intention && intention !== 'Any') {
+    const theirs = normalizeIntention(candidate.intention);
+    const want = normalizeIntention(intention);
+    if (want && theirs && !theirs.includes(want) && !want.includes(theirs)) return false;
+    if (want && !theirs) return false;
+  }
+
+  const cityFilter = String(settings.city || '').trim();
+  if (cityFilter && kmBetween == null) {
+    if (String(candidate.city || '').toLowerCase() !== cityFilter.toLowerCase()) return false;
+  }
+
+  const maxKm = Number(settings.distanceKm);
+  if (Number.isFinite(maxKm) && maxKm > 0 && kmBetween != null && kmBetween > maxKm) {
+    return false;
+  }
+
+  if (!isAnyPref(settings.drinking) && !samePref(settings.drinking, candidate.drinking)) {
+    return false;
+  }
+  if (!isAnyPref(settings.smoking) && !samePref(settings.smoking, candidate.smoking)) {
+    return false;
+  }
+  if (!isAnyPref(settings.religion) && !samePref(settings.religion, candidate.religion)) {
+    return false;
+  }
+  if (!isAnyPref(settings.sexuality) && !samePref(settings.sexuality, candidate.sexuality)) {
+    return false;
+  }
+
+  const educationFilter = String(settings.education || '').trim();
+  if (
+    educationFilter &&
+    !String(candidate.education || '').toLowerCase().includes(educationFilter.toLowerCase())
+  ) {
+    return false;
+  }
+  const occupationFilter = String(settings.occupation || '').trim();
+  if (
+    occupationFilter &&
+    !String(candidate.occupation || '').toLowerCase().includes(occupationFilter.toLowerCase())
+  ) {
+    return false;
+  }
+  const languageFilter = []
+    .concat(settings.languages || [])
+    .flatMap((row) => String(row || '').split(','))
+    .map((row) => row.trim())
+    .filter(Boolean);
+  if (languageFilter.length) {
+    const theirs = (candidate.languages || []).map((row) => String(row).toLowerCase());
+    const hit = languageFilter.some((lang) => theirs.includes(lang.toLowerCase()));
+    if (!hit) return false;
+  }
+  return true;
+};
+
 const toDiscoverCard = (userId, profile, score = 0, extras = {}) => {
   const age = ageFrom(profile.birthday);
   const likesReceived = Math.max(0, Number(extras.likesReceived) || 0);
@@ -151,7 +304,10 @@ const toDiscoverCard = (userId, profile, score = 0, extras = {}) => {
     planName: extras.planName || planLabel(planId) || null,
     likesReceived,
     matchScore: score,
-    distanceKm: distanceKmFromScore(score),
+    distanceKm:
+      extras.distanceKm != null && Number.isFinite(Number(extras.distanceKm))
+        ? Number(extras.distanceKm)
+        : distanceKmFromScore(score),
     photos: profile.photos || [],
     prompts: [
       profile.prompt ? { prompt: 'Prompt', answer: profile.prompt } : null,
@@ -184,6 +340,7 @@ module.exports = {
   mutualPreference,
   locationScore,
   distanceKmFromScore,
+  haversineKm,
   ageFrom,
   toDiscoverCard,
   genderBucket,
@@ -192,4 +349,6 @@ module.exports = {
   isPaidPlan,
   planLabel,
   isBoostedNow,
+  isDiscoverReady,
+  candidateMatchesDiscovery,
 };

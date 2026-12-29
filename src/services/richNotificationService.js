@@ -30,7 +30,7 @@ const DEFAULT_PREFS = {
 
 const typeCategory = (type) => {
   const t = String(type || '').toLowerCase();
-  if (t === 'liked_you' || t === 'new_like') return 'likes';
+  if (t === 'liked_you' || t === 'new_like' || t === 'greeting_you') return 'likes';
   if (t === 'new_match' || t === 'match') return 'matches';
   if (t === 'chat_message' || t === 'unread_messages' || t === 'waiting_reply') return 'messages';
   if (t === 'new_recommendation' || t === 'new_user') return 'recommendations';
@@ -181,19 +181,40 @@ const buildLikeNotification = async ({ recipientId, senderId, likeId }) =>
     entityId: likeId,
     route: 'Likes',
     deepLink: 'handles://likes',
-    titlePaid: () => 'Someone likes you ❤️',
-    bodyPaid: (sender) => `${sender.name} liked your profile. Discover who it is!`,
-    titleFree: () => 'Someone likes you ❤️',
-    bodyFree: () => 'Someone liked your profile. Upgrade to see who.',
+    // Lock-screen photo like Instagram — even when the app is closed.
+    forceRevealIdentity: true,
+    titlePaid: (sender) => `${sender.name} liked you ❤️`,
+    bodyPaid: (sender) => `${sender.name} liked your profile.`,
+    titleFree: (sender) => `${sender.name} liked you ❤️`,
+    bodyFree: (sender) => `${sender.name} liked your profile.`,
     actionsPaid: [
       { id: 'VIEW_LIKES', label: 'View Likes' },
       { id: 'OPEN_SUBSCRIPTION', label: 'Membership' },
     ],
     actionsFree: [
-      { id: 'OPEN_SUBSCRIPTION', label: 'See who' },
-      { id: 'VIEW_LIKES', label: 'Open Likes' },
+      { id: 'VIEW_LIKES', label: 'View Likes' },
+      { id: 'OPEN_SUBSCRIPTION', label: 'Membership' },
     ],
   });
+
+const buildGreetingNotification = async ({ recipientId, senderId, likeId, comment = '' }) => {
+  const note = String(comment || '').trim().slice(0, 120);
+  return buildSocialRichPayload({
+    type: 'greeting_you',
+    recipientId,
+    senderId,
+    entityId: likeId,
+    route: 'Likes',
+    deepLink: 'handles://likes',
+    forceRevealIdentity: true,
+    titlePaid: (sender) => `${sender.name} sent a greeting`,
+    bodyPaid: (sender) => note || `${sender.name} sent you a greeting.`,
+    titleFree: (sender) => `${sender.name} sent a greeting`,
+    bodyFree: (sender) => note || `${sender.name} sent you a greeting.`,
+    actionsPaid: [{ id: 'VIEW_LIKES', label: 'View greeting' }],
+    actionsFree: [{ id: 'VIEW_LIKES', label: 'View greeting' }],
+  });
+};
 
 const buildMatchNotification = async ({ recipientId, matchUserId, conversationId, matchKey }) =>
   buildSocialRichPayload({
@@ -204,10 +225,11 @@ const buildMatchNotification = async ({ recipientId, matchUserId, conversationId
     conversationId,
     route: 'Chat',
     deepLink: conversationId ? `handles://chat/${conversationId}` : 'handles://matches',
-    titlePaid: () => "It's a Match! 💚",
+    forceRevealIdentity: true,
+    titlePaid: (sender) => `You matched with ${sender.name} 💚`,
     bodyPaid: (sender) => `You and ${sender.name} liked each other. Start a conversation!`,
-    titleFree: () => "It's a Match! 💚",
-    bodyFree: () => 'You have a new match. Open Handles to say hello.',
+    titleFree: (sender) => `You matched with ${sender.name} 💚`,
+    bodyFree: (sender) => `You and ${sender.name} liked each other. Start a conversation!`,
     actionsPaid: [
       { id: 'SEND_MESSAGE', label: 'Send Message' },
       { id: 'VIEW_MATCH', label: 'View Match' },
@@ -263,10 +285,11 @@ const buildRecommendationNotification = async ({ recipientId, profileUserId }) =
     entityId: profileUserId,
     route: 'Discover',
     deepLink: 'handles://discover',
-    titlePaid: () => 'Someone new is here!',
-    bodyPaid: (sender) => `Meet ${sender.name}. Discover your next connection.`,
-    titleFree: () => 'Someone new is here!',
-    bodyFree: () => 'Meet someone new. Discover your next connection.',
+    forceRevealIdentity: true,
+    titlePaid: (sender) => `${sender.name} matches what you’re looking for`,
+    bodyPaid: (sender) => `Meet ${sender.name} — a new profile that fits your filters.`,
+    titleFree: (sender) => `${sender.name} matches what you’re looking for`,
+    bodyFree: (sender) => `Meet ${sender.name} — a new profile that fits your filters.`,
     actionsPaid: [{ id: 'DISCOVER_PROFILE', label: 'Discover Profile' }],
     actionsFree: [
       { id: 'DISCOVER_PROFILE', label: 'Discover' },
@@ -314,6 +337,7 @@ module.exports = {
   loadSenderCard,
   pickProfilePhoto,
   buildLikeNotification,
+  buildGreetingNotification,
   buildMatchNotification,
   buildMessageNotification,
   buildRecommendationNotification,

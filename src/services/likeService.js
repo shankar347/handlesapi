@@ -1,8 +1,11 @@
 const Like = require('../models/Like');
+const Pass = require('../models/Pass');
 const Match = require('../models/Match');
+const Message = require('../models/Message');
 const Profile = require('../models/Profile');
 const User = require('../models/User');
 const Conversation = require('../models/Conversation');
+const { pickLatestSwipe } = require('../utils/swipeHistory');
 const { notifyOnce } = require('./notificationService');
 const {
   currentSubscription,
@@ -159,6 +162,8 @@ const createLike = async (fromUserId, toUserId, extras = {}) => {
     throw error;
   }
 
+  await Pass.deleteOne({ fromUser: fromUserId, toUser: toUserId });
+
   const existing = await Like.findOne({ fromUser: fromUserId, toUser: toUserId });
   if (existing) {
     const matched = await Match.exists({ pairKey: pairKeyFor(fromUserId, toUserId) });
@@ -291,16 +296,25 @@ const createLike = async (fromUserId, toUserId, extras = {}) => {
 
   const {
     buildLikeNotification,
+    buildGreetingNotification,
     buildMatchNotification,
   } = require('./richNotificationService');
 
-  const likePush = await buildLikeNotification({
-    recipientId: toUserId,
-    senderId: fromUserId,
-    likeId: like._id,
-  });
+  const likePush =
+    kind === 'greeting'
+      ? await buildGreetingNotification({
+          recipientId: toUserId,
+          senderId: fromUserId,
+          likeId: like._id,
+          comment,
+        })
+      : await buildLikeNotification({
+          recipientId: toUserId,
+          senderId: fromUserId,
+          likeId: like._id,
+        });
   await notifyOnce(toUserId, {
-    dedupeKey: `liked-you:${like._id}`,
+    dedupeKey: kind === 'greeting' ? `greeting-you:${like._id}` : `liked-you:${like._id}`,
     type: likePush.type,
     title: likePush.title,
     body: likePush.body,
@@ -621,8 +635,96 @@ const assertChatAllowed = async (senderId, conversation) => {
   return { ok: true };
 };
 
+const createPass = async (fromUserId, toUserId) => {
+  if (!toUserId || String(fromUserId) === String(toUserId)) {
+    const error = new Error('Choose another profile');
+    error.statusCode = 400;
+    throw error;
+  }
+  const target = await User.findById(toUserId).select('_id role').lean();
+  if (!target || target.role === 'admin') {
+    const error = new Error('Profile not found');
+    error.statusCode = 404;
+    throw error;
+  }
+  const existingLike = await Like.findOne({ fromUser: fromUserId, toUser: toUserId });
+  if (existingLike) {
+    const match = await Match.findOne({ pairKey: pairKeyFor(fromUserId, toUserId) });
+    if (match?.conversationId) {
+      const realMsg = await Message.findOne({
+        conversationId: match.conversationId,
+        type: { $nin: ['system', 'bot'] },
+      }).lean();
+      if (realMsg) {
+        const error = new Error('You already started chatting. This like cannot be passed.');
+        error.statusCode = 409;
+        error.code = 'CHAT_STARTED';
+        throw error;
+      }
+    }
+    if (match) await Match.deleteOne({ _id: match._id });
+    await Like.deleteOne({ _id: existingLike._id });
+  }
+
+  try {
+    const pass = await Pass.create({ fromUser: fromUserId, toUser: toUserId });
+    return { pass, created: true };
+  } catch (error) {
+    if (error && error.code === 11000) {
+      const existing = await Pass.findOne({ fromUser: fromUserId, toUser: toUserId });
+      return { pass: existing, created: false };
+    }
+    throw error;
+  }
+};
+
+const undoLastSwipe = async (fromUserId) => {
+  const [lastLike, lastPass] = await Promise.all([
+    Like.findOne({ fromUser: fromUserId }).sort({ createdAt: -1 }),
+    Pass.findOne({ fromUser: fromUserId }).sort({ createdAt: -1 }),
+  ]);
+  const latest = pickLatestSwipe(lastLike, lastPass);
+  if (!latest) {
+    const error = new Error('Nothing to undo');
+    error.statusCode = 404;
+    error.code = 'NOTHING_TO_UNDO';
+    throw error;
+  }
+
+  if (latest.kind === 'pass') {
+    await Pass.deleteOne({ _id: latest.doc._id });
+    return { undone: 'pass', toUserId: latest.toUserId };
+  }
+
+  const toUserId = latest.toUserId;
+  const match = await Match.findOne({ pairKey: pairKeyFor(fromUserId, toUserId) });
+  if (match?.conversationId) {
+    const realMsg = await Message.findOne({
+      conversationId: match.conversationId,
+      type: { $nin: ['system', 'bot'] },
+    }).lean();
+    if (realMsg) {
+      const error = new Error('You already started chatting. This like cannot be undone.');
+      error.statusCode = 409;
+      error.code = 'CHAT_STARTED';
+      throw error;
+    }
+  }
+  if (match) {
+    await Match.deleteOne({ _id: match._id });
+  }
+  await Like.deleteOne({ _id: latest.doc._id });
+  return {
+    undone: 'like',
+    toUserId,
+    entitlement: await entitlementFor(fromUserId),
+  };
+};
+
 module.exports = {
   createLike,
+  createPass,
+  undoLastSwipe,
   entitlementFor,
   assertChatAllowed,
   pairKeyFor,

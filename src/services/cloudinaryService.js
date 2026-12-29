@@ -85,7 +85,15 @@ const uploadBuffer = (buffer, options = {}) =>
     }
     const stream = cloudinary.uploader.upload_stream(uploadOptions, (error, result) => {
       if (error) {
-        reject(error);
+        const raw = String(error.message || error.error?.message || 'Photo upload failed');
+        const authFail = error.http_code === 401 || /cloud_name|invalid/i.test(raw);
+        const wrapped = new Error(
+          authFail
+            ? 'Photo upload is unavailable right now. Try again in a moment.'
+            : 'Could not upload that photo. Try a smaller image.',
+        );
+        wrapped.statusCode = authFail ? 503 : 502;
+        reject(wrapped);
         return;
       }
       resolve(result);

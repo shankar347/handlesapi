@@ -13,6 +13,8 @@ const appNotificationSchema = new mongoose.Schema(
     body: { type: String, required: true },
     data: { type: mongoose.Schema.Types.Mixed, default: {} },
     read: { type: Boolean, default: false },
+    /** Set when FCM actually delivered this alert — never re-push on later logins. */
+    pushedAt: { type: Date, default: null },
     dedupeKey: { type: String, required: true },
   },
   { timestamps: true },

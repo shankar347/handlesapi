@@ -28,7 +28,8 @@ const registerDevice = async (req, res, next) => {
       { upsert: true, new: true },
     );
 
-    // Signup/login often creates alerts before FCM is registered — deliver them now.
+    // Signup can create alerts before FCM exists — push those once. Already-sent
+    // alerts (payment, welcome, plan) are never replayed on later logins.
     const flushed = await flushPendingPushes(req.user._id).catch(() => ({ sent: 0 }));
 
     return success(res, {

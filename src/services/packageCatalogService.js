@@ -415,7 +415,6 @@ const presentMobilePackage = (pkg) => ({
   lightOnDark: Boolean(pkg.lightOnDark),
   boostCount: pkg.boostCount || 0,
   features: (pkg.features || [])
-    .filter((f) => f.enabled !== false)
     .sort((a, b) => (a.order || 0) - (b.order || 0))
     .map((f) => ({
       id: String(f._id || f.key || f.label),
@@ -423,6 +422,7 @@ const presentMobilePackage = (pkg) => ({
       label: f.label,
       description: f.description || '',
       order: f.order || 0,
+      enabled: f.enabled !== false,
     })),
   durations: (pkg.durations || [])
     .filter((d) => d.active !== false)

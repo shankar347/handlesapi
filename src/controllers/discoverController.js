@@ -1,12 +1,14 @@
 const Profile = require('../models/Profile');
 const User = require('../models/User');
 const Like = require('../models/Like');
+const Pass = require('../models/Pass');
 const Subscription = require('../models/Subscription');
 const { success, failure } = require('../utils/apiResponse');
 const {
   prefersGender,
   locationScore,
   distanceKmFromScore,
+  haversineKm,
   ageFrom,
   toDiscoverCard,
   isPaidPlan,
@@ -14,6 +16,8 @@ const {
   isBoostedNow,
 } = require('../services/matchPreferences');
 const { currentSubscription, isEligible } = require('../services/platformService');
+const { coordsForCity } = require('../data/indiaCityCoords');
+const { clampDistanceKm } = require('../utils/swipeHistory');
 const { PLANS } = require('../services/planSeedCatalog');
 const { absolutize, rewriteMediaUrlForClient } = require('../services/profileMediaService');
 const { absolutizeAudioUrl } = require('../services/chatAudioService');
@@ -116,6 +120,12 @@ const listDiscover = async (req, res, next) => {
       .flatMap((row) => String(row || '').split(','))
       .map((row) => row.trim())
       .filter((row) => row && !['preferred', 'any', 'my preference'].includes(row.toLowerCase()));
+    const normalizeIntention = (value) =>
+      String(value || '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .replace(/\s*-\s*/g, '-')
+        .trim();
     const intention = String(req.query.intention || 'Any');
     const cityFilter = String(req.query.city || '').trim();
     const drinkingFilter = String(req.query.drinking || 'Any').trim();
@@ -125,8 +135,14 @@ const listDiscover = async (req, res, next) => {
     const educationFilter = String(req.query.education || '').trim();
     const occupationFilter = String(req.query.occupation || '').trim();
     const maxKm = hasQuery('distanceKm')
-      ? Math.min(500, Math.max(1, Number(req.query.distanceKm) || 200))
+      ? clampDistanceKm(req.query.distanceKm, 200)
       : null;
+    const originLat = hasQuery('originLat') ? Number(req.query.originLat) : null;
+    const originLng = hasQuery('originLng') ? Number(req.query.originLng) : null;
+    const hasOrigin =
+      Number.isFinite(originLat) &&
+      Number.isFinite(originLng) &&
+      !(originLat === 0 && originLng === 0);
     const languageFilter = []
       .concat(req.query.languages || [])
       .flatMap((row) => String(row || '').split(','))
@@ -141,7 +157,9 @@ const listDiscover = async (req, res, next) => {
       String(want || '').trim().toLowerCase() === String(have || '').trim().toLowerCase();
 
     const alreadyLiked = await Like.find({ fromUser: req.user._id }).select('toUser').lean();
+    const alreadyPassed = await Pass.find({ fromUser: req.user._id }).select('toUser').lean();
     const likedIds = new Set(alreadyLiked.map((row) => String(row.toUser)));
+    const passedIds = new Set(alreadyPassed.map((row) => String(row.toUser)));
     const Block = require('../models/Block');
     const blocks = await Block.find({
       $or: [{ blockerId: req.user._id }, { blockedId: req.user._id }],
@@ -176,16 +194,53 @@ const listDiscover = async (req, res, next) => {
             .lean()
         : [],
     ]);
-    const ids = [
+    const candidateIds = [
       ...recentUsers.map((user) => user._id),
       ...nearby.map((row) => row.userId),
-    ].filter((id) => id && !likedIds.has(String(id)) && !blockedIds.has(String(id)));
+    ].filter(
+      (id) =>
+        id &&
+        !likedIds.has(String(id)) &&
+        !passedIds.has(String(id)) &&
+        !blockedIds.has(String(id)),
+    );
+    const liveUsers = await User.find({
+      _id: { $in: candidateIds },
+      role: 'user',
+      status: 'active',
+    })
+      .select('_id')
+      .lean();
+    const ids = liveUsers.map((row) => row._id);
     const profiles = await Profile.find({
       userId: { $in: ids },
       name: { $nin: ['', null] },
     }).lean();
 
     const genderWanted = hopingToMeet.length ? hopingToMeet : me.interestedIn;
+    const cityCoords = coordsForCity(cityFilter);
+    const origin = hasOrigin
+      ? { lat: originLat, lng: originLng }
+      : cityCoords
+          ? cityCoords
+          : Number.isFinite(Number(me.lat)) && Number.isFinite(Number(me.lng))
+            ? { lat: Number(me.lat), lng: Number(me.lng) }
+            : coordsForCity(me.city);
+
+    const pointFor = (profile) => {
+      if (Number.isFinite(Number(profile.lat)) && Number.isFinite(Number(profile.lng))) {
+        return { lat: Number(profile.lat), lng: Number(profile.lng) };
+      }
+      return coordsForCity(profile.city);
+    };
+
+    const kmBetween = (profile) => {
+      const there = pointFor(profile);
+      const km = haversineKm(origin, there);
+      if (km != null) return km;
+      return distanceKmFromScore(locationScore(me, profile));
+    };
+
     const matchesFilters = (profile, { requireMutual }) => {
       // Default Discover: viewer's "hoping to meet" / interestedIn only.
       // Applied gender chips can narrow that list, never widen past Everyone.
@@ -204,20 +259,22 @@ const listDiscover = async (req, res, next) => {
       }
 
       if (intention && intention !== 'Any') {
-        const theirs = String(profile.intention || '').toLowerCase();
-        const want = String(intention).toLowerCase().slice(0, 8);
-        if (want && !theirs.includes(want)) return false;
+        const theirs = normalizeIntention(profile.intention);
+        const want = normalizeIntention(intention);
+        if (want && theirs && !theirs.includes(want) && !want.includes(theirs)) {
+          return false;
+        }
+        if (want && !theirs) return false;
       }
 
-      if (cityFilter) {
+      if (cityFilter && !cityCoords) {
         if (String(profile.city || '').toLowerCase() !== cityFilter.toLowerCase()) {
           return false;
         }
       }
 
       if (maxKm != null) {
-        const dist = distanceKmFromScore(locationScore(me, profile));
-        if (dist > maxKm) return false;
+        if (kmBetween(profile) > maxKm) return false;
       }
 
       if (!isAny(drinkingFilter) && !samePref(drinkingFilter, profile.drinking)) return false;
@@ -275,6 +332,7 @@ const listDiscover = async (req, res, next) => {
           isBoosted,
           planId: plan.planId || '',
           planName: plan.planName || '',
+          distanceKm: kmBetween(profile),
         }),
       };
     };
@@ -428,7 +486,12 @@ const getDiscoverProfile = async (req, res, next) => {
           bio: String(profile.bio || '').trim(),
           age: ageFrom(profile.birthday) || '',
           faceVerified: Boolean(profile.faceVerified),
-          photos: Array.isArray(profile.photos) ? profile.photos.filter(Boolean).slice(0, 6) : [],
+          photos: Array.isArray(profile.photos)
+            ? profile.photos
+                .map((p) => rewriteMediaUrlForClient(p) || absolutize(p) || p)
+                .filter(Boolean)
+                .slice(0, 6)
+            : [],
           profileVideoUrl:
             rewriteMediaUrlForClient(profile.profileVideoUrl) || profile.profileVideoUrl || '',
           profileVideoPosterUrl:

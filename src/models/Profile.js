@@ -17,6 +17,8 @@ const profileSchema = new mongoose.Schema(
     interestedIn: { type: [String], default: [] },
     city: { type: String, default: '' },
     state: { type: String, default: '' },
+    lat: { type: Number, default: null },
+    lng: { type: Number, default: null },
     intention: { type: String, default: '' },
     height: { type: String, default: '' },
     education: { type: String, default: '' },
@@ -58,6 +60,8 @@ const profileSchema = new mongoose.Schema(
     boostedUntil: { type: Date, default: null },
     /** Unused Boost pack credits (from boost_2 / boost_5 purchases). */
     boostCredits: { type: Number, default: 0 },
+    /** Set after “new matching profile” alerts are sent — never announce twice. */
+    discoverAnnouncedAt: { type: Date, default: null },
     /** Public share link token (opaque). */
     shareToken: { type: String, default: '', index: true },
     shareEnabled: { type: Boolean, default: true },

@@ -17,7 +17,18 @@ const DEFAULT_DISCOVERY = {
   ageMax: 55,
   distanceKm: 100,
   gender: 'Everyone',
+  hopingToMeet: [],
   intention: 'Any',
+  drinking: 'Any',
+  smoking: 'Any',
+  religion: 'Any',
+  sexuality: 'Any',
+  languages: [],
+  city: '',
+  education: '',
+  occupation: '',
+  originLat: null,
+  originLng: null,
   ageDealbreaker: false,
 };
 
@@ -82,7 +93,34 @@ const patchDiscovery = async (req, res, next) => {
       patch['discoverySettings.distanceKm'] = Math.max(1, Math.min(500, Number(req.body.distanceKm) || 100));
     }
     if (req.body?.gender != null) patch['discoverySettings.gender'] = String(req.body.gender);
+    if (req.body?.hopingToMeet != null) {
+      const list = Array.isArray(req.body.hopingToMeet)
+        ? req.body.hopingToMeet
+        : String(req.body.hopingToMeet).split(',');
+      patch['discoverySettings.hopingToMeet'] = list.map((row) => String(row).trim()).filter(Boolean);
+    }
     if (req.body?.intention != null) patch['discoverySettings.intention'] = String(req.body.intention);
+    if (req.body?.drinking != null) patch['discoverySettings.drinking'] = String(req.body.drinking);
+    if (req.body?.smoking != null) patch['discoverySettings.smoking'] = String(req.body.smoking);
+    if (req.body?.religion != null) patch['discoverySettings.religion'] = String(req.body.religion);
+    if (req.body?.sexuality != null) patch['discoverySettings.sexuality'] = String(req.body.sexuality);
+    if (req.body?.languages != null) {
+      const list = Array.isArray(req.body.languages)
+        ? req.body.languages
+        : String(req.body.languages).split(',');
+      patch['discoverySettings.languages'] = list.map((row) => String(row).trim()).filter(Boolean);
+    }
+    if (req.body?.city != null) patch['discoverySettings.city'] = String(req.body.city).trim();
+    if (req.body?.education != null) patch['discoverySettings.education'] = String(req.body.education).trim();
+    if (req.body?.occupation != null) patch['discoverySettings.occupation'] = String(req.body.occupation).trim();
+    if (req.body?.originLat != null) {
+      const lat = Number(req.body.originLat);
+      patch['discoverySettings.originLat'] = Number.isFinite(lat) ? lat : null;
+    }
+    if (req.body?.originLng != null) {
+      const lng = Number(req.body.originLng);
+      patch['discoverySettings.originLng'] = Number.isFinite(lng) ? lng : null;
+    }
     if (req.body?.ageDealbreaker != null) {
       patch['discoverySettings.ageDealbreaker'] = Boolean(req.body.ageDealbreaker);
     }

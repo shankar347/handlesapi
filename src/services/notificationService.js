@@ -8,6 +8,18 @@ const {
   normalizePrefs,
 } = require('./richNotificationService');
 
+/** Action alerts — send only when the event happens, never again on login. */
+const NO_REPLAY_TYPES = [
+  'face_verified',
+  'profile_verified',
+  'payment_success',
+  'plan_active',
+  'welcome',
+  'trial_started',
+  'subscription_renewed',
+  'free_likes',
+];
+
 const notifyOnce = async (
   userId,
   {
@@ -78,13 +90,16 @@ const notifyOnce = async (
     }
 
     if (push && prefs.push !== false) {
-      await sendToUser(userId, {
+      const result = await sendToUser(userId, {
         title,
         body,
         imageUrl: media,
         actions: actionList,
         data: payload.data,
       });
+      if (result?.sent > 0 || NO_REPLAY_TYPES.includes(type)) {
+        await AppNotification.updateOne({ _id: doc._id }, { $set: { pushedAt: new Date() } });
+      }
     }
     return doc;
   } catch (error) {
@@ -93,13 +108,26 @@ const notifyOnce = async (
   }
 };
 
-/** Re-push recent unread alerts after an FCM token is registered (signup race). */
-const flushPendingPushes = async (userId, { minutes = 30, limit = 8 } = {}) => {
+/**
+ * Deliver alerts that were created before FCM was registered (signup race).
+ * Never re-sends a push that already reached the device — including on later logins.
+ */
+const flushPendingPushes = async (userId, { minutes = 20, limit = 8 } = {}) => {
   if (!userId) return { sent: 0 };
   const since = new Date(Date.now() - minutes * 60 * 1000);
+  // Older alerts were already shown (or missed). Do not replay them on login.
+  await AppNotification.updateMany(
+    {
+      userId,
+      pushedAt: null,
+      $or: [{ createdAt: { $lt: since } }, { type: { $in: NO_REPLAY_TYPES } }],
+    },
+    { $set: { pushedAt: new Date() } },
+  );
   const rows = await AppNotification.find({
     userId,
-    read: false,
+    pushedAt: null,
+    type: { $nin: NO_REPLAY_TYPES },
     createdAt: { $gte: since },
   })
     .sort({ createdAt: 1 })
@@ -119,7 +147,10 @@ const flushPendingPushes = async (userId, { minutes = 30, limit = 8 } = {}) => {
         notificationId: String(row._id),
       },
     });
-    if (result?.sent > 0) sent += result.sent;
+    if (result?.sent > 0) {
+      sent += result.sent;
+      await AppNotification.updateOne({ _id: row._id }, { $set: { pushedAt: new Date() } });
+    }
   }
   return { sent, queued: rows.length };
 };

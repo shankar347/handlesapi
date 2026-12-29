@@ -144,6 +144,21 @@ const stringifyData = (data = {}, title, body) =>
       }),
   );
 
+/** FCM only fetches HTTPS images for lock-screen / shade photos. */
+const fcmImageUrl = (value) => {
+  const raw = String(value || '').trim();
+  if (/^https:\/\//i.test(raw)) return raw;
+  if (/^http:\/\//i.test(raw) || !raw) return '';
+  const base = String(
+    process.env.PUBLIC_API_URL ||
+      process.env.API_PUBLIC_URL ||
+      process.env.BACKEND_PUBLIC_URL ||
+      '',
+  ).replace(/\/$/, '');
+  if (!/^https:\/\//i.test(base)) return '';
+  return `${base}${raw.startsWith('/') ? raw : `/${raw}`}`;
+};
+
 /**
  * Send FCM to all active devices for a user.
  * Supports optional rich imageUrl (Android large image + APNs mutable-content hint).
@@ -168,7 +183,7 @@ const sendToUser = async (
 
   // eslint-disable-next-line global-require
   const admin = require('firebase-admin');
-  const media = String(imageUrl || data.imageUrl || '').trim();
+  const media = fcmImageUrl(imageUrl || data.imageUrl || '');
   const stringData = stringifyData(
     {
       ...data,
@@ -311,7 +326,7 @@ const sendToTokens = async (rows, { title, body, data = {}, imageUrl = '' }) => 
 
   // eslint-disable-next-line global-require
   const admin = require('firebase-admin');
-  const media = String(imageUrl || data.imageUrl || '').trim();
+  const media = fcmImageUrl(imageUrl || data.imageUrl || '');
   const stringData = stringifyData(
     {
       ...data,

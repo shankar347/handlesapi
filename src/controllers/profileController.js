@@ -29,6 +29,8 @@ const PROFILE_FIELDS = [
   'interestedIn',
   'city',
   'state',
+  'lat',
+  'lng',
   'intention',
   'height',
   'education',
@@ -145,6 +147,14 @@ const updateMyProfile = async (req, res, next) => {
       }
     }
     if (updates.birthday) updates.birthday = new Date(updates.birthday);
+    if (updates.lat != null) {
+      const lat = Number(updates.lat);
+      updates.lat = Number.isFinite(lat) ? lat : null;
+    }
+    if (updates.lng != null) {
+      const lng = Number(updates.lng);
+      updates.lng = Number.isFinite(lng) ? lng : null;
+    }
     if (typeof updates.languages === 'string') {
       updates.languages = updates.languages
         .split(',')
@@ -188,6 +198,9 @@ const updateMyProfile = async (req, res, next) => {
     if (requiredDone && !req.user.onboardingComplete) {
       await User.findByIdAndUpdate(req.user._id, { onboardingComplete: true });
     }
+
+    const { scheduleDiscoverAnnounce } = require('../services/discoverAnnounceService');
+    scheduleDiscoverAnnounce(req.user._id);
 
     return success(res, {
       message: 'Profile updated',
@@ -233,6 +246,9 @@ const uploadPhotos = async (req, res, next) => {
     profile.photos = [...current, ...uploaded].slice(0, MAX_PHOTOS);
     if (!profile.photos.length) profile.primaryPhotoIndex = 0;
     await profile.save();
+
+    const { scheduleDiscoverAnnounce } = require('../services/discoverAnnounceService');
+    scheduleDiscoverAnnounce(req.user._id);
 
     return success(res, {
       message: 'Photos uploaded',
@@ -447,7 +463,7 @@ const getSharedProfile = async (req, res, next) => {
           city: profile.city || '',
           intention: profile.intention || '',
           bio: profile.bio || '',
-          interests: (profile.interests || []).slice(0, 12),
+          interests: (profile.interests || []).slice(0, 5),
           prompts: (profile.prompts || []).slice(0, 3),
           prompt: profile.prompt || '',
           primaryPhoto: primary,

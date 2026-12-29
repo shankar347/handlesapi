@@ -35,6 +35,14 @@ const verifyFace = async (req, res, next) => {
       });
     }
 
+    const already = await Profile.findOne({ userId: req.user._id }).select('faceVerified').lean();
+    if (already?.faceVerified) {
+      return success(res, {
+        message: 'Already face verified',
+        data: { faceVerified: true, alreadyVerified: true },
+      });
+    }
+
     // Scan-only flow: no photo/video capture — mark verified after client scan UX.
     if (req.body?.scanOnly === true) {
       const now = new Date();
@@ -85,6 +93,8 @@ const verifyFace = async (req, res, next) => {
         // eslint-disable-next-line no-console
         console.warn('Face scan notify failed', notifyError?.message);
       }
+      const { scheduleDiscoverAnnounce } = require('../services/discoverAnnounceService');
+      scheduleDiscoverAnnounce(req.user._id);
       return success(res, {
         message: 'Face verified',
         data: { faceVerified: true, faceVerifiedAt: now, scanOnly: true },
@@ -194,6 +204,8 @@ const verifyFace = async (req, res, next) => {
       console.warn('Face verify notify failed', notifyError?.message);
     }
 
+    const { scheduleDiscoverAnnounce } = require('../services/discoverAnnounceService');
+    scheduleDiscoverAnnounce(req.user._id);
     return success(res, {
       message: 'Face verified',
       data: { faceVerified: true, faceVerifiedAt: now, facePhotoUrl },

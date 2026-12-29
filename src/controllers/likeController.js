@@ -1,6 +1,11 @@
 const { success, failure } = require('../utils/apiResponse');
+const Like = require('../models/Like');
+const Pass = require('../models/Pass');
+const { pickLatestSwipe } = require('../utils/swipeHistory');
 const {
   createLike,
+  createPass,
+  undoLastSwipe,
   entitlementFor,
   listReceivedLikes,
   listSentLikes,
@@ -9,14 +14,21 @@ const { canSeeWhoLikedYou, FEATURE } = require('../services/entitlementService')
 
 const status = async (req, res, next) => {
   try {
-    const [entitlement, seeLikes] = await Promise.all([
+    const [entitlement, seeLikes, lastLike, lastPass] = await Promise.all([
       entitlementFor(req.user._id),
       canSeeWhoLikedYou(req.user._id),
+      Like.findOne({ fromUser: req.user._id }).sort({ createdAt: -1 }).select('toUser createdAt').lean(),
+      Pass.findOne({ fromUser: req.user._id }).sort({ createdAt: -1 }).select('toUser createdAt').lean(),
     ]);
+    const latest = pickLatestSwipe(lastLike, lastPass);
     return success(res, {
       message: 'Like status',
       data: {
         ...entitlement,
+        hasUndo: Boolean(latest),
+        lastSwipe: latest
+          ? { kind: latest.kind, toUserId: latest.toUserId }
+          : null,
         features: {
           [FEATURE.SEE_LIKES]: Boolean(seeLikes.allowed),
         },
@@ -102,4 +114,42 @@ const likeProfile = async (req, res, next) => {
   }
 };
 
-module.exports = { status, received, sent, likeProfile };
+const passProfile = async (req, res, next) => {
+  try {
+    const result = await createPass(req.user._id, req.body?.toUserId);
+    return success(res, {
+      message: result.created ? 'Passed' : 'Already passed',
+      data: { created: result.created },
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return failure(res, {
+        message: error.message,
+        statusCode: error.statusCode,
+        data: { code: error.code || null },
+      });
+    }
+    return next(error);
+  }
+};
+
+const undoSwipe = async (req, res, next) => {
+  try {
+    const result = await undoLastSwipe(req.user._id);
+    return success(res, {
+      message: result.undone === 'like' ? 'Like undone' : 'Pass undone',
+      data: result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return failure(res, {
+        message: error.message,
+        statusCode: error.statusCode,
+        data: { code: error.code || null },
+      });
+    }
+    return next(error);
+  }
+};
+
+module.exports = { status, received, sent, likeProfile, passProfile, undoSwipe };
