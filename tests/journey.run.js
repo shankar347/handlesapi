@@ -139,7 +139,7 @@ const main = async () => {
 
     const adminLogin = await request(app)
       .post('/api/v1/auth/login')
-      .send({ email: 'admin@hingeapp.local', password: 'Phase1Shell!' });
+      .send({ email: 'admin@handlesapp.local', password: 'Phase1Shell!' });
     expect(adminLogin.status).toBe(200);
     await request(app)
       .patch('/api/v1/admin/settings')

@@ -44,18 +44,27 @@ const ensurePlatform = async () => {
         },
         { upsert: true },
       );
-      const email = (process.env.ADMIN_EMAIL || 'admin@hingeapp.local').toLowerCase();
+      const email = (process.env.ADMIN_EMAIL || 'admin@handlesapp.local').toLowerCase();
       const existing = await User.findOne({ email });
       if (!existing) {
-        const passwordHash = await bcrypt.hash(process.env.ADMIN_PASSWORD || 'Phase1Shell!', 10);
-        const admin = await User.create({
-          email,
-          passwordHash,
+        const legacy = await User.findOne({
+          email: { $in: ['admin@hingeapp.local', 'admin@apphandles.local'] },
           role: 'admin',
-          emailVerified: true,
-          onboardingComplete: true,
         });
-        await Profile.create({ userId: admin._id, name: 'Handles Admin' });
+        if (legacy) {
+          legacy.email = email;
+          await legacy.save();
+        } else {
+          const passwordHash = await bcrypt.hash(process.env.ADMIN_PASSWORD || 'Phase1Shell!', 10);
+          const admin = await User.create({
+            email,
+            passwordHash,
+            role: 'admin',
+            emailVerified: true,
+            onboardingComplete: true,
+          });
+          await Profile.create({ userId: admin._id, name: 'Handles Admin' });
+        }
       }
       await packageCatalogService.ensureSeeded();
     })().catch((error) => {

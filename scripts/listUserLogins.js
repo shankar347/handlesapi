@@ -17,7 +17,7 @@ const Profile = require('../src/models/Profile');
   const byUser = new Map(profiles.map((p) => [String(p.userId), p]));
 
   const DEMO_PASS = 'DemoPass123!';
-  const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'admin@hingeapp.local').toLowerCase();
+  const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'admin@handlesapp.local').toLowerCase();
   const ADMIN_PASS = process.env.ADMIN_PASSWORD || 'Phase1Shell!';
 
   const rows = users.map((u) => {
