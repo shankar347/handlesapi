@@ -8,8 +8,9 @@ const normalizeToken = (value = '') =>
 const genderBucket = (gender = '') => {
   const g = normalizeToken(gender);
   if (!g) return 'unknown';
-  if (g.includes('women') || g === 'woman' || g === 'female' || g === 'she') return 'woman';
-  if (g.includes('men') || g === 'man' || g === 'male' || g === 'he') return 'man';
+  // Word checks — never use includes('men') (that also matches "women").
+  if (/\b(women|woman|female|she|her)\b/.test(g) || g === 'f') return 'woman';
+  if (/\b(men|man|male|he|him)\b/.test(g) || g === 'm') return 'man';
   if (g.includes('non') || g.includes('nb') || g.includes('other') || g.includes('self')) {
     return 'nonbinary';
   }
@@ -26,10 +27,7 @@ const interestBuckets = (interestedIn = []) => {
       buckets.add('everyone');
       return;
     }
-    if (t.includes('women') || t === 'woman' || t === 'female') buckets.add('woman');
-    else if (t.includes('men') || t === 'man' || t === 'male') buckets.add('man');
-    else if (t.includes('non') || t.includes('nb')) buckets.add('nonbinary');
-    else buckets.add(genderBucket(t));
+    buckets.add(genderBucket(t));
   });
   return buckets;
 };
@@ -190,14 +188,14 @@ const candidateMatchesDiscovery = (
     .filter((row) => row && !['preferred', 'any', 'my preference'].includes(row.toLowerCase()));
   const genderFilter = String(settings.gender || 'Everyone');
   const genderWanted = hopingToMeet.length ? hopingToMeet : viewerProfile?.interestedIn;
-  if (!prefersGender(genderWanted, candidate.gender)) return false;
+  if (!strictPrefersGender(genderWanted, candidate.gender)) return false;
   const narrowsGender =
     hopingToMeet.length > 0 ||
     !['preferred', '', 'Any', 'Everyone', 'everyone'].includes(genderFilter);
   if (
     narrowsGender &&
     hopingToMeet.length === 0 &&
-    !prefersGender([genderFilter], candidate.gender)
+    !strictPrefersGender([genderFilter], candidate.gender)
   ) {
     return false;
   }

@@ -4,6 +4,7 @@ const {
   isCloudinaryEnabled,
   isCloudinaryUrl,
   normalizeCloudinaryAssetUrl,
+  feedPhotoUrl,
   buildVideoDeliveryUrl,
   uploadBuffer,
   videoPosterUrl,
@@ -40,7 +41,7 @@ const MEDIA_ID_PATH = /\/media\/[a-f0-9]{24}$/i;
 const rewriteMediaUrlForClient = (value) => {
   const raw = String(value || '').trim();
   if (!raw) return '';
-  if (isCloudinaryUrl(raw)) return normalizeCloudinaryAssetUrl(raw);
+  if (isCloudinaryUrl(raw)) return feedPhotoUrl(raw);
   if (!MEDIA_ID_PATH.test(raw.split('?')[0])) {
     return absolutize(raw);
   }

@@ -1,6 +1,8 @@
 const {
   isDiscoverReady,
   candidateMatchesDiscovery,
+  genderBucket,
+  strictPrefersGender,
 } = require('../src/services/matchPreferences');
 
 describe('isDiscoverReady', () => {
@@ -51,6 +53,27 @@ describe('candidateMatchesDiscovery', () => {
         viewer,
         { hopingToMeet: ['Men'], ageMin: 18, ageMax: 55 },
         woman,
+      ),
+    ).toBe(false);
+  });
+
+  test('a man seeking women never sees another man', () => {
+    expect(genderBucket('Women')).toBe('woman');
+    expect(genderBucket('Man')).toBe('man');
+    expect(strictPrefersGender(['Women'], 'Man')).toBe(false);
+    expect(strictPrefersGender(['Women'], 'Woman')).toBe(true);
+    expect(
+      candidateMatchesDiscovery(
+        { gender: 'Man', interestedIn: ['Women'] },
+        { gender: 'preferred' },
+        {
+          name: 'Kannan',
+          gender: 'Man',
+          interestedIn: ['Women'],
+          birthday: new Date('1990-01-01'),
+          city: 'Chennai',
+        },
+        { requireMutual: false },
       ),
     ).toBe(false);
   });

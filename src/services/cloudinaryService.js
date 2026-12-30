@@ -33,6 +33,23 @@ const stripMediaExtension = (publicId) =>
     .trim()
     .replace(/\.(mp4|mov|webm|3gp|m4v)$/i, '');
 
+const FEED_PHOTO_TRANSFORM = 'f_jpg,q_auto:good,w_1080,c_limit,fl_progressive';
+
+/** Delivery URL Android can decode fast — JPEG, capped width. */
+const feedPhotoUrl = (url) => {
+  const raw = normalizeCloudinaryAssetUrl(url);
+  if (!raw || !isCloudinaryUrl(raw)) return raw;
+  if (/\/video\/upload\//i.test(raw)) return raw;
+  if (/\/upload\/(?:[^/]*f_jpg|[^/]*w_\d+)/i.test(raw)) return raw;
+  if (raw.includes('/image/upload/')) {
+    return raw.replace('/image/upload/', `/image/upload/${FEED_PHOTO_TRANSFORM}/`);
+  }
+  if (raw.includes('/upload/')) {
+    return raw.replace('/upload/', `/upload/${FEED_PHOTO_TRANSFORM}/`);
+  }
+  return raw;
+};
+
 /** Fixes legacy URLs like .../clip.mp4.mp4 from public_id ending in .mp4 */
 const normalizeCloudinaryAssetUrl = (url) => {
   const raw = String(url || '').trim();
@@ -120,6 +137,7 @@ module.exports = {
   isCloudinaryEnabled,
   isCloudinaryUrl,
   normalizeCloudinaryAssetUrl,
+  feedPhotoUrl,
   buildVideoDeliveryUrl,
   uploadBuffer,
   videoPosterUrl,

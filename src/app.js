@@ -126,6 +126,8 @@ app.get('/media/:id', async (req, res, next) => {
         res.set('Content-Length', String(chunk.length));
         res.set('Content-Type', mime);
         res.set('Cache-Control', 'public, max-age=31536000, immutable');
+        res.set('CDN-Cache-Control', 'public, s-maxage=31536000, immutable');
+        res.set('Vercel-CDN-Cache-Control', 'public, s-maxage=31536000, immutable');
         return res.send(chunk);
       }
     }
@@ -134,6 +136,8 @@ app.get('/media/:id', async (req, res, next) => {
     res.set('Content-Length', String(size));
     res.set('Content-Type', mime);
     res.set('Cache-Control', 'public, max-age=31536000, immutable');
+    res.set('CDN-Cache-Control', 'public, s-maxage=31536000, immutable');
+    res.set('Vercel-CDN-Cache-Control', 'public, s-maxage=31536000, immutable');
     return res.send(body);
   } catch (error) {
     return next(error);

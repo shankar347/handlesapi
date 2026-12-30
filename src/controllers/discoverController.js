@@ -6,6 +6,7 @@ const Subscription = require('../models/Subscription');
 const { success, failure } = require('../utils/apiResponse');
 const {
   prefersGender,
+  strictPrefersGender,
   locationScore,
   distanceKmFromScore,
   haversineKm,
@@ -244,11 +245,11 @@ const listDiscover = async (req, res, next) => {
     const matchesFilters = (profile, { requireMutual }) => {
       // Default Discover: viewer's "hoping to meet" / interestedIn only.
       // Applied gender chips can narrow that list, never widen past Everyone.
-      if (!prefersGender(genderWanted, profile.gender)) return false;
+      if (!strictPrefersGender(genderWanted, profile.gender)) return false;
       const narrowsGender =
         hopingToMeet.length > 0
         || !['preferred', '', 'Any', 'Everyone'].includes(genderFilter);
-      if (narrowsGender && hopingToMeet.length === 0 && !prefersGender([genderFilter], profile.gender)) {
+      if (narrowsGender && hopingToMeet.length === 0 && !strictPrefersGender([genderFilter], profile.gender)) {
         return false;
       }
       if (requireMutual && !prefersGender(profile.interestedIn, me.gender)) return false;
